@@ -3498,6 +3498,7 @@ async function syncAllPending(){
 }
 function save(){localStorage.setItem('vt2',JSON.stringify(tasks));updateBadge();try{shadowTasks();}catch(e){console.error('[notif_state] shadowTasks in save() threw',e);notifV2BumpWriteFailure();}}
 function toggleDone(id){const t=tasks.find(x=>x.id===id);if(t){const wasComp=t.completed;t.completed=!t.completed;vibrate(8);save();
+  if(t.completed){try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}}   // addendum 9: task done -> reschedule + cleanupPushServer cancels its pending push now
   if(!wasComp&&t.completed&&t.wasRescheduled&&typeof bumpMissedStat==='function'){try{bumpMissedStat('totalCompletedAfterReschedule','task');delete t.wasRescheduled;save();}catch(_){}}
   render();}}
 function toggleTaskImportant(id){
@@ -4707,6 +4708,7 @@ function toggleRoutineComplete(routineId,dateStr,opts){
   if(!r.completedDates)r.completedDates=[];
   const idx=r.completedDates.indexOf(dateStr);
   if(idx===-1){
+    try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}   // addendum 9: routine done -> reschedule cancels its pending push now
     const silent=!!(opts&&opts.silent);                       // the workout summary's effort replaces the energy popup
     r.completedDates.push(dateStr);if(!silent)vibrate([10,30,10]);toast('כל הכבוד! 🎉');
     saveRoutines();
