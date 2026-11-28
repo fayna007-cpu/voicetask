@@ -71,11 +71,15 @@
       var base = { id: id, type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
       return ledger.put(Object.assign({ state: 'scheduled', scheduledAt: Date.now() }, prev || {}, base, { state: 'scheduled' })).then(function () {
         recordCenter(ev);                                 // every event recorded once in the notification center
-        var visible = (document.visibilityState === 'visible');
-        if (visible) return surface(ev).then(function () { return ledger.mark(id, 'shown', { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock }); });
-        // backgrounded / locked: a server push carries it (scheduled via the existing pipeline by the moment emitter);
-        // the ledger stays 'scheduled' and syncOnOpen() will reconcile shown/missed.
-        return ledger.mark(id, 'scheduled', { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock });
+        var meta = { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock };
+        if (document.visibilityState !== 'visible') return ledger.mark(id, 'scheduled', meta);   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
+        // stage D: Alfred-initiated events obey the daily caps + quiet hours (user-set bypasses). A suppressed event
+        // is STILL in the notification center, just not surfaced as a banner / on the lock screen.
+        return ledger.list().then(function (list) {
+          var suppressed = ev.alfred && !ev.userSet && (capReached(list, ev.level, ev.level === 3 ? 'l3' : 'l2') || (base.channelLock && inQuiet()));
+          if (suppressed) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true }, meta));
+          return surface(ev).then(function () { return ledger.mark(id, 'shown', meta); });
+        });
       });
     }).then(function () { refreshBadge(); return true; });
   }
@@ -84,7 +88,9 @@
     try {
       if (!root.WkInbox || !WkInbox.add) return;
       var cat = ev.type === 'workout' ? 'אימון' : ev.type === 'routine' ? 'שגרה' : 'משימה';
-      WkInbox.add({ id: 'nf_' + ev.id, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: ev.title || '', body: ev.body || '', deepLink: ev.deepLink || null });
+      // id matches the SW inbox-write format (type_id_stage) so a push and the in-app record dedup to ONE center item
+      var cid = (ev.type || 'nf') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.stage || '');
+      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: ev.title || '', body: ev.body || '', deepLink: ev.deepLink || null });
     } catch (_) { }
   }
 
@@ -116,7 +122,7 @@
     var txt = document.createElement('div'); txt.className = 'nf-b-txt';
     txt.innerHTML = '<div class="nf-b-title">' + h(ev.title || (prefix(ev) + ' · ')) + '</div><div class="nf-b-body">' + h(ev.body || '') + '</div>';
     var x = document.createElement('button'); x.className = 'nf-b-x'; x.setAttribute('aria-label', 'סגור'); x.innerHTML = IC.close;
-    head.appendChild(x); head.appendChild(txt); head.appendChild(ic);
+    head.appendChild(ic); head.appendChild(txt); head.appendChild(x);   // RTL: first child = right -> orb right, X left (per spec)
     wrap.appendChild(head);
     var acts = (ev.actions || []).slice(0, 2);
     if (acts.length) {
@@ -171,7 +177,8 @@
     var el = document.createElement('div'); el.id = 'nfPinned'; el.className = 'nf-pinned'; el.setAttribute('dir', 'rtl');
     el.innerHTML = '<span class="nf-pin-ic">' + IC.bellOff + '</span><div class="nf-pin-tx"><b>ההתראות כבויות.</b><span>לא תקבל תזכורות לאימון ולמשימות.</span></div><button class="nf-pin-btn">הפעל</button>';
     el.querySelector('.nf-pin-btn').onclick = function () { try { if (root.requestNotificationPermission) requestNotificationPermission().then(function () { refreshPinned(); }); } catch (_) { } };
-    var header = host.querySelector('.app-header,.home-header,header'); if (header && header.parentNode) header.parentNode.insertBefore(el, header.nextSibling); else host.insertBefore(el, host.firstChild);
+    var header = document.querySelector('.header');   // the real Home header (index.html:199); place the strip directly below it
+    if (header && header.parentNode) header.parentNode.insertBefore(el, header.nextSibling); else host.insertBefore(el, host.firstChild);
   }
   function refreshPinned() {
     var perm = (root.Notification && Notification.permission) || 'default';
@@ -186,10 +193,13 @@
   // ── deep links (G) — reuse the existing v2 router ──
   function openDeep(ev, opened) {
     if (opened) { try { ledger.mark(ev.id, 'opened'); } catch (_) { } }
-    if (!ev.deepLink) return;
     try {
-      if (ev.deepLink === 'workout' && root.WorkoutHome && WorkoutHome.openFromNotif) { WorkoutHome.openFromNotif({ id: ev.entity && ev.entity.id, payload: { type: 'workout' } }); return; }
-      if (root._v2RouteAction && ev.type) { _v2RouteAction('open', ev.type, ev.entity && ev.entity.id); return; }
+      var id = ev.entity && ev.entity.id;
+      // workout: any action lands on the preloaded READY screen (the existing v2 router handles type==='workout')
+      if (ev.type === 'workout' && root._v2RouteAction) { _v2RouteAction('open', 'workout', id != null ? id : 'insights'); return; }
+      // task/routine snooze uses the existing postpone route; a plain open just focuses Home where the item lives
+      if ((ev.type === 'task' || ev.type === 'routine') && ev.deepAction === 'snooze' && root._v2RouteAction) { _v2RouteAction('snooze', ev.type, id); return; }
+      try { if (root.WkInbox && WkInbox.close) WkInbox.close(); } catch (_) { }
     } catch (_) { }
   }
 
