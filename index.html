@@ -5142,9 +5142,34 @@ async function pushPostRetry(path,payload){
   return r;
 }
 window.pushPostRetry=pushPostRetry;
+// V53: tag each scheduled push with the envelope fields the worker needs (moment/level/alfred/userSet/
+// priority/channelLock + eventId for SW dedup), derived from the notif's payload {type,stage}. User-set
+// task times bypass the cap+quiet; workout "time to go" + rescue carry the highest lock priority.
+function nfEnrich(n){
+  try{ var p=n.payload||{}; if(!p.type)return n; var s=p.stage||''; n.channelLock=true; n.payload=Object.assign({},p,{eventId:n.id});
+    if(p.type==='workout'){ n.alfred=true;
+      if(s==='restEnd'){n.moment='rest_end';n.level=1;}
+      else if(/unlock|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;}
+      else if(/rescue/.test(s)){n.moment='rescue';n.level=3;n.priority=3;}
+      else if(/eve/.test(s)){n.moment='evening_before';n.level=2;n.priority=2;}
+      else if(/morn/.test(s)){n.moment='workout_morning';n.level=2;}
+      else if(/half|pre|30/.test(s)){n.moment='half_hour';n.level=2;}
+      else if(/review|weekly/.test(s)){n.moment='weekly_summary';n.level=1;n.priority=1;}
+      else {n.level=n.level||1;}
+    } else if(p.type==='task'||p.type==='routine'){
+      if(s==='primary'){n.userSet=true;n.moment='r_at_time';n.level=3;}   // the user chose this time -> bypass cap/quiet
+      else { n.alfred=true;
+        if(/morn/.test(s)){n.moment='r_morning_summary';n.level=1;}
+        else if(/overdue|followup/.test(s)){n.moment='r_miss';n.level=2;}
+        else {n.moment='r_before_time';n.level=2;} }
+    }
+  }catch(_){}
+  return n;
+}
 async function scheduleToPushServer(notifications){
   if(PUSH_SERVER.includes('REPLACE'))return;
   const userId=gAuth?.email||'anon';
+  try{(notifications||[]).forEach(nfEnrich);}catch(_){}
   try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
   catch(e){console.warn('scheduleToPushServer:',e);}
 }

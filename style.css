@@ -3002,3 +3002,5 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .nf-wake{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#8FD1A8;font-weight:600}
 .nf-wake svg{width:15px;height:15px}
 @media (prefers-reduced-motion:reduce){.nf-banner,.nf-dim,.nf-sheet{transition:none}.nf-b-bar{transition:none!important}}
+
+.wk-rest-wake{justify-content:center;margin:0 auto 10px}

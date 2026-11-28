@@ -117,6 +117,13 @@
     chimed: 0, wakeHint: false, lastTap: 0, warm: {}, prog: null, dirty: false, dayIdx: 0, ex: null, exIdx: -1, ctx: null, ready: null, pick: null, after: null,
     coachAt: -1e9, coachLast: {}, coachSeen: {}, coachLine: null, restTouched: 0, fired: {}, soundOk: false };
   var timer = null, wake = null;
+  // V53 moment 8 (long pause): 6 minutes idle during an active set -> decision sheet (המשך / סיים אימון)
+  var idleT = 0;
+  function resetIdle() { clearTimeout(idleT); if (ui.mode === 'live') idleT = setTimeout(longPause, 360000); }
+  function longPause() {
+    if (ui.mode !== 'live' || (state && state.rest && state.rest.endsAt > Date.now())) return;   // only when active, not resting
+    try { if (window.Notify) Notify.fire('long_pause', { type: 'workout', entity: { id: (ui.ctx && ui.ctx.routineId) || 'w', label: state && state.dayName }, voice: 'coach', level: 2, decision: true, title: 'המאמן · הפסקה ארוכה', body: (state && state.dayName ? state.dayName + '. ' : '') + 'עברו 6 דקות — להמשיך או לסיים?', actions: [{ label: 'המשך', primary: true }, { label: 'סיים אימון', action: function () { try { finishOpen(); } catch (_) { } } }] }); } catch (_) { }
+  }
   var tomorrow = function () { return W.addDaysYmd(W.ymdIn(new Date()), 1); };
   function lastOf(label) { return W.lastTimeBefore(sessions(), label, tomorrow()); }
   var exDone = function (ex) { return ex.skipped || ex.sets.length >= ((ex.scheme && ex.scheme.sets) || 3); };
@@ -223,6 +230,7 @@
   function begin() {
     var R = ui.ready, p = programById(R.programId), d = p && p.days.filter(function (x) { return x.id === R.dayId; })[0];
     if (!d || !d.exercises.length) return;
+    resetIdle();
     var c = ui.ctx || {};
     // v2 (combined sets); readDraft replays any version. The coach mode travels in the draft so a resume keeps it.
     draft = { v: W.DRAFT_V, startedAt: Date.now(), actions: [], prefs: { coachMode: R.coachMode || prefs().coachMode }, test: !!c.test };
@@ -418,6 +426,7 @@
   }
   function touched() { if (state && state.rest && Date.now() >= state.rest.endsAt) ui.restTouched = state.rest.endsAt; }   // a tap after the rest ends stops the alerts
   function close() {
+    clearTimeout(idleT);   // V53: stop the long-pause timer when leaving the live screen
     if (ui.pick) { pickClose(); return; }
     if (ui.mode === 'program' && ui.dirty && !confirm(S.discard)) return;
     if (ui.mode === 'finish') { go('live'); return; }
@@ -620,6 +629,7 @@
   // ── live actions ──
   function logSet(then) {
     var now = performance.now(); if (ui.lastTap && now - ui.lastTap < 300) return; ui.lastTap = now;   // double tap guard (monotonic clock)
+    resetIdle();   // V53 moment 8: a logged set resets the 6-min long-pause timer
     var c = cur(), ex = state.exercises[c.ex], bw = isBw(ex), slot = ex.sets.length, ts = targets(c.ex), tg = ts[Math.min(slot, ts.length - 1)];
     if (c.parts && c.parts.length) {                                      // "6+5": the set weight = the first part's; a lighter later part = a drop set
       var all = c.parts.concat([{ w: c.w, r: c.r }]), w0 = bw ? null : all[0].w;
@@ -1034,6 +1044,7 @@
       // the W×R target as ONE LtR-isolated unit (U+2066 FSI .. U+2069 PDI) so "62.5 kg × 9" never renders as "9 × 62.5" in RTL
       var tgt = function (o, big) { var s = bw ? num(o.aim == null ? o.r : o.aim) + ' ' + S.reps : '⁦' + num(o.w) + ' ' + u + ' × ' + num(o.aim == null ? o.r : o.aim) + '⁩'; return '<div class="' + (big ? 'wk-rest-nt' : 'wk-lv-cap') + '">' + s + '</div>'; };
       act = '<div class="wk-lv-set active wk-rest-card">'
+        + (wake ? '<div class="nf-wake wk-rest-wake"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>המסך נשאר ער</div>' : '')   // V53 (E/S6): wake indicator centered above the ring (shown only while the screen is held)
         + '<div class="wk-rest-char" id="wkRestChar" aria-hidden="true"></div>'   // the 96px rest character (fixed reserved slot -> CLS 0)
         + '<div class="wk-rest-h">' + S.restFinished(h(ex.label), num(nIdx)) + '</div>'
         + '<div class="wk-rest"><div class="wk-ring wk-ring-xl"><svg class="focus-ring-svg" viewBox="0 0 200 200"><circle class="focus-ring-bg" cx="100" cy="100" r="88"/><circle class="focus-ring-progress" id="wkRing" cx="100" cy="100" r="88"/></svg><div class="wk-ring-t"><bdi dir="ltr" id="wkRestT"></bdi><span class="wk-ring-of">' + S.restOf(W.iso(clock(total))) + '</span></div></div></div>'
@@ -1312,6 +1323,7 @@
     var tgt = tg ? (isBw(ex) ? tg.aim + ' ' + S.reps : tg.w + ' ' + unitTxt(ex) + ' × ' + tg.aim) : '';
     var c = ui.ctx || {};
     try { restSched().schedule({ id: restPushId(), fireAt: new Date(state.rest.endsAt).toISOString(), title: S.restEndT, body: plain(S.restEndBody(ex.label, ex.sets.length + 1, tgt)),
+      moment: 'rest_end', level: 1, channelLock: true,   // V53 moment 6: the worker exempts rest_end from the 3/day lock cap + quiet hours
       payload: { type: 'workout', id: (c.routineId || '') + '__' + (c.dateStr || ''), stage: 'restEnd' } }); } catch (_) { }   // B6b: never surfaces an error
   }
   function restPushCancel() { try { restSched().cancel(restPushId()); } catch (_) { } }
