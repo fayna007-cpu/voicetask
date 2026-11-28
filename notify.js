@@ -1,0 +1,239 @@
+// notify.js — window.Notify: the Alfred notification envelope (Session A).
+// ONE dispatcher + an IndexedDB delivery ledger + three in-app slots (top banner, decision
+// sheet, pinned strip). Built on the existing notification center (WkInbox), push pipeline
+// (subscribe/schedule by userId — UNCHANGED here), coach line, and the vt-orb characters.
+// Black (#000) cards on every in-app surface; gold = workout (coach), lavender = tasks/routines
+// (assistant); warn = missed/rescue/overdue; green = achievement. RTL / Hebrew / inline-SVG only.
+(function (root) {
+  'use strict';
+  var DB = 'alfred-notif-ledger', STORE = 'ledger';
+  var COL = { gold: '#D4B06A', goldA: '#E3C58A', goldB: '#C9A45C', lav: '#B5A7F4', lavT: '#CFC4F8', warn: '#E58A6B', warnT: '#F0A98D', green: '#8FD1A8', text: '#F4F0E8', muted: '#9A968C', body: '#B9B2A3', btnGold: '#1A1405', btnLav: '#1B1440' };
+  // voice/type -> colour family; trigger overrides to warn/green
+  function fam(ev) { if (ev.trigger === 'warn') return 'warn'; if (ev.trigger === 'green') return 'green'; return (ev.voice === 'assistant' || ev.type === 'task' || ev.type === 'routine') ? 'lav' : 'gold'; }
+  function prefix(ev) { return ev.voice === 'coach' || ev.type === 'workout' ? 'המאמן' : 'אלפרד'; }
+  var QUIET = [22, 7];                                  // 22:00–07:00
+  var CAP = { l2: 4, l3: 2, lock: 3 };                  // Alfred-initiated daily caps
+  var PRI = { workout_now: 4, rescue: 3, evening_before: 2, summary: 1 }; // lock-screen priority
+
+  // ── inline SVG icons (stroke=currentColor) ──
+  var IC = {
+    bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
+    bellOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M18 8a6 6 0 0 0-9.3-5"/><path d="M6 8c0 7-3 9-3 9h13"/><path d="M1 1l22 22"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>'
+  };
+  function h(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function orbEl(family) {                               // a 40px vt-orb; gold for coach, lavender for assistant
+    var cls = (family === 'lav') ? 'vt-orb--lav' : 'vt-orb--gold';
+    var d = document.createElement('div'); d.className = 'nf-orb vt-orb ' + cls;
+    d.innerHTML = '<span class="vt-orb-hi"></span><span class="vt-eyes"><span class="vt-eye vt-eye-l"></span><span class="vt-eye vt-eye-r"></span></span>';
+    return d;
+  }
+  function iconCircle(family) {                          // warn clock / green check in a 40px circle (missed / achievement)
+    var d = document.createElement('div'); d.className = 'nf-icirc nf-' + family;
+    d.innerHTML = family === 'green' ? IC.check : IC.clock; return d;
+  }
+
+  // ── delivery ledger (IndexedDB) ──
+  function open() { return new Promise(function (res, rej) { var r = indexedDB.open(DB, 1); r.onupgradeneeded = function () { var db = r.result; if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' }); }; r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  function tx(mode, fn) { return open().then(function (db) { return new Promise(function (res, rej) { var t = db.transaction(STORE, mode), os = t.objectStore(STORE); var out = fn(os); t.oncomplete = function () { res(out && out.value !== undefined ? out.value : out); }; t.onerror = function () { rej(t.error); }; }); }); }
+  var ledger = {
+    get: function (id) { return tx('readonly', function (os) { var b = { value: null }; os.get(id).onsuccess = function (e) { b.value = e.target.result || null; }; return b; }); },
+    put: function (rec) { return tx('readwrite', function (os) { os.put(rec); }); },
+    list: function () { return tx('readonly', function (os) { var b = { value: [] }; os.getAll().onsuccess = function (e) { b.value = e.target.result || []; }; return b; }); },
+    mark: function (id, state, meta) {                   // advance a ledger row's state + timestamp
+      return ledger.get(id).then(function (r) { r = r || { id: id }; r.state = state; r[state + 'At'] = Date.now(); if (meta) for (var k in meta) r[k] = meta[k]; return ledger.put(r).then(function () { return r; }); });
+    }
+  };
+
+  // ── quiet hours + caps (Alfred-initiated only; user reminders bypass) ──
+  function inQuiet(d) { var hhr = (d || new Date()).getHours(); return QUIET[0] > QUIET[1] ? (hhr >= QUIET[0] || hhr < QUIET[1]) : (hhr >= QUIET[0] && hhr < QUIET[1]); }
+  function ymd(ts) { try { return new Intl.DateTimeFormat('en-CA', { timeZone: (root.W && W.TZ) || 'Asia/Jerusalem' }).format(new Date(ts)); } catch (_) { return '' + ts; } }
+  function capReached(list, level, kind) {               // kind: 'l2'|'l3'|'lock'
+    var today = ymd(Date.now());
+    var n = list.filter(function (r) { return r.alfred && r.shownAt && ymd(r.shownAt) === today && (kind === 'lock' ? r.channelLock : r.level === (kind === 'l3' ? 3 : 2)); }).length;
+    return n >= CAP[kind];
+  }
+
+  // ── the dispatcher ──
+  // ev = {type:'workout'|'task'|'routine', moment, entity:{id,label}, time, level:1|2|3,
+  //       voice:'coach'|'assistant', trigger:'info'|'warn'|'green', userSet:bool,
+  //       title, body, actions:[{label,action,primary}], deepLink, channels:[...], sound:bool}
+  function eid(ev) { return ev.moment + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.time ? (typeof ev.time === 'number' ? ev.time : +new Date(ev.time)) : 'now'); }
+  function notify(ev) {
+    if (!ev || !ev.moment) return Promise.resolve(false);
+    var id = ev.id || eid(ev); ev.id = id; ev.alfred = !ev.userSet; ev.level = ev.level || 1;
+    ev.family = fam(ev);
+    return ledger.get(id).then(function (prev) {
+      if (prev && (prev.state === 'shown' || prev.state === 'opened')) return false;  // idempotent: already delivered
+      var base = { id: id, type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
+      return ledger.put(Object.assign({ state: 'scheduled', scheduledAt: Date.now() }, prev || {}, base, { state: 'scheduled' })).then(function () {
+        recordCenter(ev);                                 // every event recorded once in the notification center
+        var visible = (document.visibilityState === 'visible');
+        if (visible) return surface(ev).then(function () { return ledger.mark(id, 'shown', { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock }); });
+        // backgrounded / locked: a server push carries it (scheduled via the existing pipeline by the moment emitter);
+        // the ledger stays 'scheduled' and syncOnOpen() will reconcile shown/missed.
+        return ledger.mark(id, 'scheduled', { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock });
+      });
+    }).then(function () { refreshBadge(); return true; });
+  }
+
+  function recordCenter(ev) {
+    try {
+      if (!root.WkInbox || !WkInbox.add) return;
+      var cat = ev.type === 'workout' ? 'אימון' : ev.type === 'routine' ? 'שגרה' : 'משימה';
+      WkInbox.add({ id: 'nf_' + ev.id, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: ev.title || '', body: ev.body || '', deepLink: ev.deepLink || null });
+    } catch (_) { }
+  }
+
+  // ── choose the in-app slot by level/kind and render ──
+  function surface(ev) {
+    if (ev.decision) return sheet(ev);                    // 3-answer decisions -> decision sheet
+    if (ev.homeCard) { try { if (root.NotifyHome) NotifyHome(ev); } catch (_) { } return Promise.resolve(); }
+    return banner(ev);                                    // L1/L2/L3 -> top banner (one at a time, queued)
+  }
+
+  // ── slot 1: top banner ──
+  var bq = [], bShown = null;
+  function banner(ev) {
+    return new Promise(function (resolve) {
+      bq.push({ ev: ev, done: resolve }); pumpBanner();
+    });
+  }
+  function pumpBanner() {
+    if (bShown || !bq.length) return;
+    // during an active set (live workout, not resting) levels 1-2 wait; only level 3 shows
+    if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting()) && bq[0].ev.level < 3) { setTimeout(pumpBanner, 1500); return; }
+    var item = bq.shift(); bShown = item; renderBanner(item.ev, function () { bShown = null; item.done && item.done(); setTimeout(pumpBanner, 180); });
+  }
+  function renderBanner(ev, onClose) {
+    var f = ev.family, L = ev.level, warnGreen = (f === 'warn' || f === 'green');
+    var wrap = document.createElement('div'); wrap.className = 'nf-banner nf-l' + L + ' nf-' + f; wrap.setAttribute('dir', 'rtl'); wrap.setAttribute('role', 'alert');
+    var head = document.createElement('div'); head.className = 'nf-b-head';
+    var ic = warnGreen ? iconCircle(f) : orbEl(f);
+    var txt = document.createElement('div'); txt.className = 'nf-b-txt';
+    txt.innerHTML = '<div class="nf-b-title">' + h(ev.title || (prefix(ev) + ' · ')) + '</div><div class="nf-b-body">' + h(ev.body || '') + '</div>';
+    var x = document.createElement('button'); x.className = 'nf-b-x'; x.setAttribute('aria-label', 'סגור'); x.innerHTML = IC.close;
+    head.appendChild(x); head.appendChild(txt); head.appendChild(ic);
+    wrap.appendChild(head);
+    var acts = (ev.actions || []).slice(0, 2);
+    if (acts.length) {
+      var row = document.createElement('div'); row.className = 'nf-b-acts';
+      acts.forEach(function (a) { var b = document.createElement('button'); b.className = 'nf-btn ' + (a.primary ? 'nf-btn-pri' : 'nf-btn-sec'); b.textContent = a.label; b.onclick = function (e) { e.stopPropagation(); try { a.action && a.action(ev); } catch (_) { } openDeep(ev, true); close(); }; row.appendChild(b); });
+      wrap.appendChild(row);
+    }
+    var bar = document.createElement('div'); bar.className = 'nf-b-bar'; wrap.appendChild(bar);
+    document.body.appendChild(wrap);
+    var hideT = 0, closed = false;
+    function close() { if (closed) return; closed = true; clearTimeout(hideT); wrap.classList.remove('on'); wrap.classList.add('out'); setTimeout(function () { try { wrap.remove(); } catch (_) { } onClose && onClose(); }, 300); }
+    requestAnimationFrame(function () { wrap.classList.add('on'); bar.style.transition = 'transform 6s linear'; requestAnimationFrame(function () { bar.style.transform = 'scaleX(0)'; }); });
+    x.onclick = function (e) { e.stopPropagation(); close(); };
+    wrap.onclick = function () { openDeep(ev, true); close(); };
+    // swipe up to dismiss
+    var sy = null; wrap.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; }, { passive: true });
+    wrap.addEventListener('touchmove', function (e) { if (sy == null) return; var dy = e.touches[0].clientY - sy; if (dy < -40) { sy = null; close(); } }, { passive: true });
+    hideT = setTimeout(close, 6000);                      // stays 6s
+  }
+
+  // ── slot 3: decision sheet (3 answers) ──
+  var sheetOpen = false;
+  function sheet(ev) {
+    return new Promise(function (resolve) {
+      // during an active set, wait for rest
+      if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting())) { var iv = setInterval(function () { if (!(root.WorkoutLive && WorkoutLive.mode() === 'live') || (root.WorkoutLive.isResting && WorkoutLive.isResting())) { clearInterval(iv); renderSheet(ev, resolve); } }, 1500); return; }
+      renderSheet(ev, resolve);
+    });
+  }
+  function renderSheet(ev, resolve) {
+    if (sheetOpen) { setTimeout(function () { renderSheet(ev, resolve); }, 800); return; }
+    sheetOpen = true;
+    var f = ev.family; var dim = document.createElement('div'); dim.className = 'nf-dim'; dim.setAttribute('dir', 'rtl');
+    var sh = document.createElement('div'); sh.className = 'nf-sheet nf-' + f;
+    var head = '<div class="nf-sheet-handle"></div><div class="nf-sheet-head">' + orbEl(f).outerHTML + '<div class="nf-sheet-tt"><div class="nf-sheet-title">' + h(ev.title || '') + '</div><div class="nf-sheet-body">' + h(ev.body || '') + '</div></div></div>';
+    var acts = ev.actions || [];
+    var primary = acts.filter(function (a) { return a.primary; })[0] || acts[0];
+    var rest = acts.filter(function (a) { return a !== primary; }).slice(0, 2);
+    var btns = '<button class="nf-sheet-pri" data-i="p">' + h(primary ? primary.label : 'אישור') + '</button>' + (rest.length ? '<div class="nf-sheet-row">' + rest.map(function (a, i) { return '<button class="nf-sheet-out" data-i="' + i + '">' + h(a.label) + '</button>'; }).join('') + '</div>' : '');
+    sh.innerHTML = head + btns; dim.appendChild(sh); document.body.appendChild(dim);
+    requestAnimationFrame(function () { dim.classList.add('on'); });
+    function done(a) { dim.classList.remove('on'); setTimeout(function () { try { dim.remove(); } catch (_) { } sheetOpen = false; resolve && resolve(); }, 260); try { a && a.action && a.action(ev); } catch (_) { } if (a && a.deep !== false) openDeep(ev, true); }
+    sh.querySelector('.nf-sheet-pri').onclick = function () { done(primary); };
+    sh.querySelectorAll('.nf-sheet-out').forEach(function (b) { b.onclick = function () { done(rest[+b.getAttribute('data-i')]); }; });
+  }
+
+  // ── slot 4: pinned strip (permission blocked / subscription expired) ──
+  function pinned(show) {
+    var host = document.getElementById('app') || document.body; var ex = document.getElementById('nfPinned');
+    if (!show) { if (ex) ex.remove(); return; }
+    if (ex) return;
+    var el = document.createElement('div'); el.id = 'nfPinned'; el.className = 'nf-pinned'; el.setAttribute('dir', 'rtl');
+    el.innerHTML = '<span class="nf-pin-ic">' + IC.bellOff + '</span><div class="nf-pin-tx"><b>ההתראות כבויות.</b><span>לא תקבל תזכורות לאימון ולמשימות.</span></div><button class="nf-pin-btn">הפעל</button>';
+    el.querySelector('.nf-pin-btn').onclick = function () { try { if (root.requestNotificationPermission) requestNotificationPermission().then(function () { refreshPinned(); }); } catch (_) { } };
+    var header = host.querySelector('.app-header,.home-header,header'); if (header && header.parentNode) header.parentNode.insertBefore(el, header.nextSibling); else host.insertBefore(el, host.firstChild);
+  }
+  function refreshPinned() {
+    var perm = (root.Notification && Notification.permission) || 'default';
+    pinned(perm !== 'granted');
+  }
+
+  // ── app badge (F) ──
+  function refreshBadge() {
+    try { if (!root.WkInbox || !WkInbox.unreadCount) return; WkInbox.unreadCount().then(function (n) { if ('setAppBadge' in navigator) { if (n > 0) navigator.setAppBadge(n).catch(function () { }); else navigator.clearAppBadge().catch(function () { }); } }); } catch (_) { }
+  }
+
+  // ── deep links (G) — reuse the existing v2 router ──
+  function openDeep(ev, opened) {
+    if (opened) { try { ledger.mark(ev.id, 'opened'); } catch (_) { } }
+    if (!ev.deepLink) return;
+    try {
+      if (ev.deepLink === 'workout' && root.WorkoutHome && WorkoutHome.openFromNotif) { WorkoutHome.openFromNotif({ id: ev.entity && ev.entity.id, payload: { type: 'workout' } }); return; }
+      if (root._v2RouteAction && ev.type) { _v2RouteAction('open', ev.type, ev.entity && ev.entity.id); return; }
+    } catch (_) { }
+  }
+
+  // ── sync on open (C): reconcile ledger, show missed, renew pinned/badge ──
+  function syncOnOpen() {
+    try { refreshPinned(); } catch (_) { }
+    try { refreshBadge(); } catch (_) { }
+    return ledger.list().then(function (rows) {
+      var now = Date.now();
+      rows.forEach(function (r) {
+        // a scheduled event whose time passed and was never shown -> missed (surfaced in the center via its item)
+        if (r.state === 'scheduled' && r.scheduledAt && (now - r.scheduledAt > 6 * 3600000)) { ledger.mark(r.id, 'missed'); }
+      });
+    }).catch(function () { });
+  }
+
+  // ── moment registry (reference; the emitters in index.html/workout-live call notify()) ──
+  var MOMENTS = {
+    // workout
+    evening_before: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'home'] },
+    workout_morning: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'home'] },
+    half_hour: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'banner', 'home'] },
+    time_to_go: { type: 'workout', level: 3, voice: 'coach', channels: ['lock', 'banner'] },
+    coach_line: { type: 'workout', level: 1, voice: 'coach', channels: ['inapp'] },
+    rest_end: { type: 'workout', level: 1, voice: 'coach', channels: ['inapp', 'lock'] },
+    pr: { type: 'workout', level: 3, voice: 'coach', trigger: 'green', channels: ['banner'] },
+    long_pause: { type: 'workout', level: 2, voice: 'coach', decision: true, channels: ['inapp'] },
+    summary_now: { type: 'workout', level: 1, voice: 'coach', channels: ['lock', 'home'] },
+    morning_after: { type: 'workout', level: 1, voice: 'coach', channels: ['lock', 'home'] },
+    rescue: { type: 'workout', level: 3, voice: 'coach', trigger: 'warn', decision: true, channels: ['lock'] },
+    weekly_summary: { type: 'workout', level: 1, voice: 'coach', channels: ['lock', 'home'] },
+    // routines + tasks
+    r_evening_before: { type: 'task', level: 1, voice: 'assistant', channels: ['lock', 'home'] },
+    r_morning_summary: { type: 'task', level: 1, voice: 'assistant', channels: ['lock', 'home'] },
+    r_before_time: { type: 'task', level: 2, voice: 'assistant', channels: ['lock', 'banner'] },
+    r_at_time: { type: 'task', level: 3, voice: 'assistant', channels: ['lock', 'banner'] },
+    r_now_card: { type: 'task', level: 2, voice: 'assistant', homeCard: true, channels: ['home'] },
+    r_one_today: { type: 'task', level: 1, voice: 'assistant', channels: ['home'] },
+    r_miss: { type: 'task', level: 2, voice: 'assistant', trigger: 'warn', channels: ['lock', 'banner'] },
+    r_day_summary: { type: 'task', level: 1, voice: 'assistant', channels: ['lock', 'home'] }
+  };
+  // merge a moment's defaults into an event before dispatch
+  function fire(moment, ev) { var m = MOMENTS[moment] || {}; return notify(Object.assign({ moment: moment }, m, ev)); }
+
+  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
+  if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
+})(typeof self !== 'undefined' ? self : this);
