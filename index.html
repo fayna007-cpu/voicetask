@@ -511,6 +511,13 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
         </div>
         <label class="rtoggle"><input type="checkbox" id="v2-toggle" onchange="onV2ToggleChange(this.checked)"><span class="rtoggle-sl"></span></label>
       </div>
+      <div class="settings-row" style="cursor:default">
+        <div class="settings-row-body">
+          <div class="settings-row-title">מעטפת התראות חדשה</div>
+          <div class="settings-row-sub">באנרים, כרטיסי בית וסנכרון התראות חכם. כיבוי מחזיר להתנהגות הישנה מיד.</div>
+        </div>
+        <label class="rtoggle"><input type="checkbox" id="nf-v53-toggle" checked onchange="toggleNotifV53(this.checked)"><span class="rtoggle-sl"></span></label>
+      </div>
       <div class="settings-row" onclick="testV2PushNow()">
         <div class="settings-row-ico" style="background:oklch(0.55 0.18 285 / 0.2);color:oklch(0.78 0.18 285)">🧪</div>
         <div class="settings-row-body">
@@ -2230,6 +2237,7 @@ function openSettings(){
   document.getElementById('settingsSheet').classList.add('on');
   try{loadMissedSettingsToDom();}catch(_){}
   try{const v2=document.getElementById('v2-toggle');if(v2)v2.checked=notifV2Enabled();}catch(_){}
+  try{const nf=document.getElementById('nf-v53-toggle');if(nf)nf.checked=(localStorage.getItem('vt_notif_v53')!=='0');}catch(_){}
   loadNotifSettings();
   renderPushJourney();
 }
@@ -2854,6 +2862,9 @@ async function testFollowupNow(){
   }catch(_){}
 }
 
+// V53 kill switch (iPhone-usable): toggle the whole notification envelope. OFF restores the old behavior
+// (daily popup, missed scan, local reminders) — a reload applies it cleanly so those mechanisms run again.
+function toggleNotifV53(on){ try{localStorage.setItem('vt_notif_v53',on?'1':'0');}catch(_){} try{location.reload();}catch(_){} }
 function onV2ToggleChange(on){
   notifV2SetEnabled(on);
   toast(on?'v2 מופעל — התראות יסוננו לפי סטטוס':'v2 כבוי — התנהגות רגילה');

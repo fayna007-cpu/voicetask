@@ -3032,22 +3032,24 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .wk-nc-card.swiped .wk-nc-acts{display:none}
 
 /* V53 S5/S6 spec-exact overrides (appended; later = wins). Each value matched to the per-screen spec. */
-/* S5 hero workout card */
-.wk-hero .wk-card-cap{font-size:12px;letter-spacing:2px;color:#D4B06A}
-.wk-hero .wk-card-h{font-size:30px;font-weight:800}
-.wk-hero .wk-card-d{font-size:14px;color:#9A968C}
-.wk-hero .wk-card-btn{min-height:46px;border-radius:23px;font-size:16px}
-/* S5 tasks card header + rows */
-.task-txt{font-weight:500}
-.task-time{font-size:12px;color:#9A968C}
-.done-btn{width:22px;height:22px;border:1.6px solid #5C584F;border-radius:50%;box-sizing:border-box}
-/* S6 rest-end ring 260px / 5px stroke / 14px glow @12%, orb 128, CTA h58 r29 18/800 */
-.wk-ring-xl{width:260px;height:260px;filter:drop-shadow(0 0 14px rgba(212,176,106,.12))}
-.wk-ring-xl .focus-ring-progress,.wk-ring-xl .focus-ring-bg{stroke-width:5}
-.wk-rest-char{width:128px;height:128px;flex-basis:128px}
-.wk-live[data-mode=live] .wk-lv-dock>.wk-big{min-height:58px;border-radius:29px;font-size:18px;font-weight:800}
-/* S6 "צליל עדין" toggle 46x28 */
-#wkRestSound{appearance:none;-webkit-appearance:none;width:46px;height:28px;border-radius:14px;background:#3A3A40;position:relative;cursor:pointer;flex:0 0 auto;transition:background .2s}
-#wkRestSound:checked{background:linear-gradient(135deg,#E3C58A,#C9A45C)}
-#wkRestSound::after{content:'';position:absolute;top:3px;inset-inline-start:3px;width:22px;height:22px;border-radius:50%;background:#000;transition:transform .2s}
-#wkRestSound:checked::after{transform:translateX(-18px)}
+/* ALL rules .lux-scoped (new UI only; vt_ui_lux='0' untouched) and limited to the Home hero (.wk-hero),
+   the Home task rows (.card, Home-only), and the rest-end screen (.wk-live[data-mode=live]). */
+/* S5 Home hero workout card */
+.lux .wk-hero .wk-card-cap{font-size:12px;letter-spacing:2px;color:#D4B06A}
+.lux .wk-hero .wk-card-h{font-size:30px;font-weight:800}
+.lux .wk-hero .wk-card-d{font-size:14px;color:#9A968C}
+.lux .wk-hero .wk-card-btn{min-height:46px;border-radius:23px;font-size:16px}
+/* S5 Home task rows (the task list exists only on Home) */
+.lux .card .task-txt{font-weight:500}
+.lux .card .task-time{font-size:12px;color:#9A968C}
+.lux .card .done-btn{width:22px;height:22px;border:1.6px solid #5C584F;border-radius:50%;box-sizing:border-box}
+/* S6 rest-end screen ONLY (live mode): ring 260px / 5px stroke / 14px glow @12%, orb 128, CTA h58 r29 18/800 */
+.lux .wk-live[data-mode=live] .wk-ring-xl{width:260px;height:260px;filter:drop-shadow(0 0 14px rgba(212,176,106,.12))}
+.lux .wk-live[data-mode=live] .wk-ring-xl .focus-ring-progress,.lux .wk-live[data-mode=live] .wk-ring-xl .focus-ring-bg{stroke-width:5}
+.lux .wk-live[data-mode=live] .wk-rest-char{width:128px;height:128px;flex-basis:128px}
+.lux .wk-live[data-mode=live] .wk-lv-dock>.wk-big{min-height:58px;border-radius:29px;font-size:18px;font-weight:800}
+/* S6 "צליל עדין" toggle 46x28 (rest card only) */
+.lux .wk-rest-sound #wkRestSound{appearance:none;-webkit-appearance:none;width:46px;height:28px;border-radius:14px;background:#3A3A40;position:relative;cursor:pointer;flex:0 0 auto;transition:background .2s}
+.lux .wk-rest-sound #wkRestSound:checked{background:linear-gradient(135deg,#E3C58A,#C9A45C)}
+.lux .wk-rest-sound #wkRestSound::after{content:'';position:absolute;top:3px;inset-inline-start:3px;width:22px;height:22px;border-radius:50%;background:#000;transition:transform .2s}
+.lux .wk-rest-sound #wkRestSound:checked::after{transform:translateX(-18px)}
