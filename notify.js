@@ -70,8 +70,10 @@
       if (prev && (prev.state === 'shown' || prev.state === 'opened')) return false;  // idempotent: already delivered
       var base = { id: id, type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
       return ledger.put(Object.assign({ state: 'scheduled', scheduledAt: Date.now() }, prev || {}, base, { state: 'scheduled' })).then(function () {
-        recordCenter(ev);                                 // every event recorded once in the notification center
+        if (!ev.noCenter) recordCenter(ev);               // every event recorded once in the notification center
         var meta = { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock };
+        // 'surfaced' events (PR, summary) are already shown by their own overlay — record ledger+center, no banner
+        if (ev.surfaced) return ledger.mark(id, 'shown', meta);
         if (document.visibilityState !== 'visible') return ledger.mark(id, 'scheduled', meta);   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
         // stage D: Alfred-initiated events obey the daily caps + quiet hours (user-set bypasses). A suppressed event
         // is STILL in the notification center, just not surfaced as a banner / on the lock screen.
@@ -211,6 +213,7 @@
     try { refreshPinned(); } catch (_) { }
     try { refreshBadge(); } catch (_) { }
     try { if (root.ensureSubscribed) root.ensureSubscribed(); } catch (_) { }   // C: renew the push subscription on every open (idempotent; server re-sync rides the existing scheduleSmartPushNotifs)
+    try { schedulerTick(); } catch (_) { }   // surface any event that is already due, in-app
     return ledger.list().then(function (rows) {
       var now = Date.now();
       rows.forEach(function (r) {
@@ -248,6 +251,52 @@
   // merge a moment's defaults into an event before dispatch
   function fire(moment, ev) { var m = MOMENTS[moment] || {}; return notify(Object.assign({ moment: moment }, m, ev)); }
 
-  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
+  // ── one client scheduler: while visible, surface due events in-app from the SAME batch that feeds
+  //    server pushes (buildSmartPushBatch). Covers moments 1,2,3,4,11,12,13,15,16,19 in-app. ──
+  var LBL = {
+    evening_before: 'מחר אימון', workout_morning: 'אימון היום', half_hour: 'בעוד 30 דקות', time_to_go: 'זה הזמן',
+    rescue: 'האימון לא התחיל', weekly_summary: 'סיכום שבועי', morning_after: 'סיכום אתמול',
+    r_before_time: 'עוד מעט', r_at_time: 'זה הזמן', r_miss: 'פספסת', r_morning_summary: 'סיכום הבוקר',
+    r_evening_before: 'מחר', r_one_today: 'המשימה של היום', r_day_summary: 'סיכום היום'
+  };
+  function cancelPush(id) {   // cancel-by-id: the client will show this event in-app, so drop the pending server push
+    try { var uid = root.getPushUserId ? getPushUserId() : 'anon'; if (root.pushFetch) pushFetch('/cleanup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: uid, cancelIds: [id] }) }); } catch (_) { }
+  }
+  function batchToEvent(n) {
+    var p = n.payload; if (!p || !p.type) return null;
+    var voice = p.type === 'workout' ? 'coach' : 'assistant', prefix = voice === 'coach' ? 'המאמן' : 'אלפרד';
+    var moment = n.moment, label = LBL[moment] || '', decision = (moment === 'rescue' || moment === 'long_pause');
+    var snooze = function (ev) { try { if (root._v2RouteAction) _v2RouteAction('snooze', p.type, p.id); } catch (_) { } };
+    var done = function (ev) { try { if (root.markNotifDone) markNotifDone(p.type, p.id); else if (root._swMarkDoneClient) _swMarkDoneClient(p); } catch (_) { } };
+    var actions;
+    if (p.type === 'workout') {
+      if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
+      else actions = [{ label: 'התחל', primary: true, navigate: true }, { label: 'דחה ב-15 דק׳' }];
+    } else {
+      actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
+    }
+    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: moment === 'rescue' || moment === 'r_miss' ? 'warn' : undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: prefix + ' · ' + label, body: n.body || n.title || '', deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet };
+  }
+  var _sched = {};
+  function schedulerTick() {
+    if (document.visibilityState !== 'visible' || !root.buildSmartPushBatch) return;
+    var now = Date.now(), batch = [];
+    try { batch = buildSmartPushBatch(2 * 3600000) || []; } catch (_) { }
+    batch.forEach(function (n) {
+      var fire = +new Date(n.fireAt); if (isNaN(fire) || fire > now + 35000 || _sched[n.id]) return;   // only imminent, not already queued this session
+      try { if (root.nfEnrich) nfEnrich(n); } catch (_) { }
+      var ev = batchToEvent(n); if (!ev) return;
+      _sched[n.id] = 1;
+      setTimeout(function () {
+        ledger.get(n.id).then(function (prev) {
+          if (prev && (prev.state === 'shown' || prev.state === 'opened')) return;   // a push already delivered it
+          fire_ev(ev);
+        });
+      }, Math.max(0, fire - now));
+    });
+  }
+  function fire_ev(ev) { notify(ev).then(function (shown) { if (shown) cancelPush(ev.id); }); }
+
+  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, schedulerTick: schedulerTick, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
 })(typeof self !== 'undefined' ? self : this);

@@ -114,6 +114,7 @@ export default {
           if(n.userSet)rec.userSet=true;                        // user-set reminders bypass cap + quiet hours
           if(n.priority!=null)rec.priority=n.priority;           // higher survives the 3/day lock cap
           if(n.channelLock!==undefined)rec.channelLock=!!n.channelLock;
+          if(n.quietBypass)rec.quietBypass=true;                 // time-anchored moments (3,4,15) bypass quiet hours, still capped
           if(n.moment)rec.moment=n.moment;                       // 'rest_end' backup is exempt from the cap
           await env.KV.put(`notif:${n.id}`,JSON.stringify(rec),{expirationTtl:ttl});
           stored++;
@@ -197,7 +198,7 @@ export default {
         const exempt=notif.userSet||notif.moment==='rest_end';          // user reminders + rest-end backup bypass cap+quiet
         const lock=notif.channelLock!==false, alfred=notif.alfred!==false;
         let send=true;
-        if(!exempt&&alfred&&lock){ const hr=hourTZ(now); if(hr>=22||hr<7)send=false; else if(lockCount>=3)send=false; }
+        if(!exempt&&alfred&&lock){ const hr=hourTZ(now); if((hr>=22||hr<7)&&!notif.quietBypass)send=false; else if(lockCount>=3)send=false; }   // quietBypass skips quiet hours but still obeys the 3/day cap
         if(send&&sub){
           try{const r=await sendPush(sub,notif,env);if(r.status===410)await env.KV.delete(`sub:${userId}`);}catch(e){console.error('sendPush failed:',e);}
           if(!exempt&&alfred&&lock)lockCount++;

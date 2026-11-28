@@ -666,7 +666,8 @@
     var sub = $('wkPrSub'); sub.textContent = info.streak >= 2 ? S.prStreak(info.streak) : '';   // only when the streak is real
     sub.hidden = !sub.textContent;
     e.classList.add('on'); haptic();
-    try { inboxPR(label, (info.set || '').replace(/[⁦-⁩]/g, '')); } catch (_) { }   // J9c: record the PR to the inbox
+    // V53 moment 7: route the PR through the envelope (ledger + center, green achievement) — the gold overlay stays the surface
+    try { var _pset = (info.set || '').replace(/[⁦-⁩]/g, ''); if (window.Notify) Notify.fire('pr', { type: 'workout', surfaced: true, trigger: 'green', level: 3, entity: { id: (ui.ctx && ui.ctx.routineId) || label, label: label }, stage: 'pr', title: 'שיא חדש · ' + label, body: _pset + (info.kind === 'e1rm' && info.deltaKg > 0 ? ', +' + num(info.deltaKg) + ' מהפעם הקודמת.' : '.') }); else inboxPR(label, _pset); } catch (_) { }
     try { if (!prM && window.WkMascot) prM = window.WkMascot.mount($('wkPrM'), { mode: 'fire' }); if (prM) prM.set('pr'); } catch (_) { }
     clearTimeout(prTimer); prTimer = setTimeout(hidePR, 3000);            // closes on tap OR after 3 s (both themes)
   }
@@ -801,7 +802,8 @@
     restPushCancel();   // B6: ending the workout cancels any pending rest-end push
     var logged = state.exercises.some(function (e) { return e.sets.length; });
     if (!logged) { if (confirm(S.noSets)) { drop(KEY_D); draft = null; state = null; hide(); refreshAll(); } return; }
-    try { if (!state.test) inboxDone({ id: 'd' + state.startedAt, dateStr: W.ymdIn(new Date()), exercises: state.exercises }); } catch (_) { }   // J9c: workout completed -> inbox
+    // V53 moment 9: summary via the envelope (ledger + center once) — the finish screen stays the in-app surface
+    try { if (!state.test) { var _sess = { id: 'd' + state.startedAt, dateStr: W.ymdIn(new Date()), exercises: state.exercises }; if (window.Notify) { var _v = Math.round(W.volume(_sess)); var _m = _sess.exercises && _sess.exercises[0] ? muscleName(W.muscleKey(_sess.exercises[0], cat())) : 'אימון'; Notify.fire('summary_now', { type: 'workout', surfaced: true, level: 1, entity: { id: (ui.ctx && ui.ctx.routineId) || 'w', label: _m }, stage: 'summary', title: 'המאמן · סיכום האימון', body: _v + ' ' + T.unit.kg + ' נפח · ' + _m + '. כל הכבוד.', deepLink: 'workout' }); } else inboxDone(_sess); } } catch (_) { }
     ui.locker = state.locker; ui.exists = false; ui.err = ''; go('finish');
   }
   function effort(n) { ui.effort = n; render(); }
