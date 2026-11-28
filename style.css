@@ -3004,3 +3004,7 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 @media (prefers-reduced-motion:reduce){.nf-banner,.nf-dim,.nf-sheet{transition:none}.nf-b-bar{transition:none!important}}
 
 .wk-rest-wake{justify-content:center;margin:0 auto 10px}
+
+/* V53 S5 Home card slot (moments 17/18 + coach/assistant card) — L2 black, colour border, under the header */
+.nf-home-card{position:relative;background:#000;border-radius:22px;padding:14px 16px 16px;margin:12px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+#nfHome:empty{display:none}

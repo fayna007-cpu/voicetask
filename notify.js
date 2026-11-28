@@ -279,7 +279,9 @@
   }
   var _sched = {};
   function schedulerTick() {
-    if (document.visibilityState !== 'visible' || !root.buildSmartPushBatch) return;
+    if (document.visibilityState !== 'visible') return;
+    try { moments(); } catch (_) { }   // standalone time-based moments (10,13,14,17,18,20)
+    if (!root.buildSmartPushBatch) return;
     var now = Date.now(), batch = [];
     try { batch = buildSmartPushBatch(2 * 3600000) || []; } catch (_) { }
     batch.forEach(function (n) {
@@ -297,6 +299,49 @@
   }
   function fire_ev(ev) { notify(ev).then(function (shown) { if (shown) cancelPush(ev.id); }); }
 
-  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, schedulerTick: schedulerTick, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
+  // ── Home card slot (S5 coach/assistant card + moments 17/18) — persistent L2 card under the header ──
+  function NotifyHome(ev) {
+    var slot = document.getElementById('nfHome');
+    if (!slot) { slot = document.createElement('div'); slot.id = 'nfHome'; var hdr = document.querySelector('.header'); var host = document.getElementById('app') || document.body; if (hdr && hdr.parentNode) hdr.parentNode.insertBefore(slot, hdr.nextSibling); else host.insertBefore(slot, host.firstChild); }
+    var f = ev.family || fam(ev); var warnGreen = (f === 'warn' || f === 'green');
+    var card = document.createElement('div'); card.className = 'nf-home-card nf-l2 nf-' + f; card.setAttribute('dir', 'rtl');
+    var head = document.createElement('div'); head.className = 'nf-b-head';
+    var ic = warnGreen ? iconCircle(f) : orbEl(f);
+    var txt = document.createElement('div'); txt.className = 'nf-b-txt'; txt.innerHTML = '<div class="nf-b-title">' + h(ev.title || '') + '</div><div class="nf-b-body">' + h(ev.body || '') + '</div>';
+    var x = document.createElement('button'); x.className = 'nf-b-x'; x.setAttribute('aria-label', 'סגור'); x.innerHTML = IC.close; x.onclick = function () { card.remove(); };
+    head.appendChild(ic); head.appendChild(txt); head.appendChild(x); card.appendChild(head);
+    var acts = (ev.actions || []).slice(0, 2);
+    if (acts.length) { var row = document.createElement('div'); row.className = 'nf-b-acts'; acts.forEach(function (a) { var b = document.createElement('button'); b.className = 'nf-btn ' + (a.primary ? 'nf-btn-pri' : 'nf-btn-sec'); b.textContent = a.label; b.onclick = function (e) { e.stopPropagation(); try { a.action && a.action(ev); } catch (_) { } if (a.navigate) openDeep(ev, true); card.remove(); }; row.appendChild(b); }); card.appendChild(row); }
+    card.onclick = function () { openDeep(ev, true); };
+    slot.innerHTML = ''; slot.appendChild(card);
+  }
+  root.NotifyHome = NotifyHome;
+
+  // ── standalone time-based moments not in the push batch: 10 morning_after, 13 r_evening_before,
+  //    14 r_morning_summary (greeting by name), 17 r_now_card, 18 r_one_today, 20 r_day_summary ──
+  function hm(ts) { try { return new Intl.DateTimeFormat('he-IL', { timeZone: (root.W && W.TZ) || 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hour12: false }).format(ts); } catch (_) { return ''; } }
+  function hourNow() { return +hm(Date.now()).slice(0, 2); }
+  function firstName() { try { return (root.gAuth && gAuth.name && String(gAuth.name).split(' ')[0]) || ''; } catch (_) { return ''; } }
+  function todaysTasks() { try { var t = root.tasks || []; var tod = ymd(Date.now()); return t.filter(function (x) { return x && !x.completed && x.datetime && ymd(+new Date(x.datetime)) === tod; }).sort(function (a, b) { return +new Date(a.datetime) - +new Date(b.datetime); }); } catch (_) { return []; } }
+  function moments() {
+    if (document.visibilityState !== 'visible') return;
+    var now = Date.now(), hr = hourNow(), tod = ymd(now), nm = firstName();
+    // 17 r_now_card: a task whose time has arrived (within the last 2h), not done -> Home card, L2 lavender
+    try { var active = todaysTasks().filter(function (x) { var dt = +new Date(x.datetime); return dt <= now && now - dt < 2 * 3600000; })[0];
+      if (active) fire('r_now_card', { entity: { id: active.id, label: active.text }, time: tod + 'now', homeCard: true, level: 2, voice: 'assistant', title: 'אלפרד · עכשיו', body: String(active.text || '').slice(0, 60) + (active.datetime ? ', ' + hm(+new Date(active.datetime)) + '.' : '.'), deepLink: 'task' }); } catch (_) { }
+    // 18 r_one_today: morning (07-11) one task for today -> Home card
+    try { if (hr >= 7 && hr < 11) { var one = todaysTasks()[0]; if (one) fire('r_one_today', { entity: { id: one.id, label: one.text }, time: tod + 'one', homeCard: true, level: 1, voice: 'assistant', title: 'אלפרד · המשימה של היום', body: String(one.text || '').slice(0, 60) + (one.datetime ? ', ' + hm(+new Date(one.datetime)) + '.' : '.'), deepLink: 'task' }); } } catch (_) { }
+    // 14 r_morning_summary: 08:00 greeting by name + count
+    try { if (hr === 8) { var tt = todaysTasks(); fire('r_morning_summary', { entity: { id: 'daily' }, time: tod + 'm', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'assistant', title: 'אלפרד · סיכום הבוקר', body: (nm ? nm + ', ' : '') + tt.length + ' משימות היום' + (tt[0] && tt[0].datetime ? '. הראשונה ב-' + hm(+new Date(tt[0].datetime)) + '.' : '.') }); } } catch (_) { }
+    // 13 r_evening_before: 20:00 tomorrow's items
+    try { if (hr === 20) { var tomo = ymd(now + 86400000); var tn = (root.tasks || []).filter(function (x) { return x && !x.completed && x.datetime && ymd(+new Date(x.datetime)) === tomo; }).length; if (tn) fire('r_evening_before', { entity: { id: 'eve' }, time: tod + 'e', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'assistant', title: 'אלפרד · מחר', body: tn + ' משימות מחר. היכונו מראש.' }); } } catch (_) { }
+    // 20 r_day_summary: 21:00 daily + Sunday 08:00 weekly
+    try { if (hr === 21) { var done = (root.tasks || []).filter(function (x) { return x && x.completed && x.datetime && ymd(+new Date(x.datetime)) === tod; }).length; fire('r_day_summary', { entity: { id: 'day' }, time: tod + 'd', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'assistant', title: 'אלפרד · סיכום היום', body: done + ' משימות הושלמו היום. כל הכבוד.' }); }
+      if (new Date(now).getDay() === 0 && hr === 8) fire('r_day_summary', { entity: { id: 'week' }, time: tod + 'w', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'assistant', title: 'אלפרד · סיכום שבועי', body: 'שבוע חדש מתחיל. בוא נתכנן אותו.' }); } catch (_) { }
+    // 10 morning_after: 08:00 if a workout was completed yesterday
+    try { if (hr === 8 && root.WorkoutLive) { var y = ymd(now - 86400000); var ss = (root.WorkoutLive.recentSessions ? WorkoutLive.recentSessions() : []); var didY = ss && ss.some(function (s) { return (s.dateStr || s.date || '').slice(0, 10) === y; }); if (didY) fire('morning_after', { type: 'workout', entity: { id: 'ma', label: 'אימון' }, time: tod + 'ma', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'coach', title: 'המאמן · סיכום אתמול', body: 'אימון טוב אתמול. היום מנוחה או קל.' }); } } catch (_) { }
+  }
+
+  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
 })(typeof self !== 'undefined' ? self : this);
