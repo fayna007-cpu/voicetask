@@ -42,7 +42,8 @@ async function vapidAuth(endpoint,pub,privJwk,subject){
 // - actions: array of {action, title} — SW passes to showNotification.
 async function sendPush(sub,notif,env){
   const body={
-    title:notif.title||'Alfred 🔔',body:notif.body||'',
+    // V53 lock-screen length: title<=40, body<=90, no emoji default, no trailing ellipsis
+    title:String(notif.title||'Alfred').slice(0,40),body:String(notif.body||'').slice(0,90),
     icon:'./icon.svg',badge:'./icon.svg',dir:'rtl',vibrate:[200,100,200]
   };
   if(notif.actions&&Array.isArray(notif.actions))body.actions=notif.actions;
@@ -105,6 +106,13 @@ export default {
           if(n.payload)rec.payload=n.payload;
           if(n.requireInteraction)rec.requireInteraction=true;
           if(n.tag)rec.tag=n.tag;
+          // V53 envelope fields: the cron uses these to enforce lock-screen quiet hours + 3/day cap + priority.
+          if(n.level)rec.level=n.level;
+          if(n.alfred!==undefined)rec.alfred=!!n.alfred;
+          if(n.userSet)rec.userSet=true;                        // user-set reminders bypass cap + quiet hours
+          if(n.priority!=null)rec.priority=n.priority;           // higher survives the 3/day lock cap
+          if(n.channelLock!==undefined)rec.channelLock=!!n.channelLock;
+          if(n.moment)rec.moment=n.moment;                       // 'rest_end' backup is exempt from the cap
           await env.KV.put(`notif:${n.id}`,JSON.stringify(rec),{expirationTtl:ttl});
           stored++;
         }
@@ -113,8 +121,15 @@ export default {
 
       // POST /cleanup — delete this user's stored notifs NOT in validIds (cancels the pending unlock+rescue on start)
       if(path==='/cleanup'){
-        const {userId,validIds=[]}=body;
+        const {userId,validIds=[],cancelIds}=body;
         if(!userId)return json({error:'userId required'},400);
+        // V53 cancel-by-id: delete exactly these pending pushes — used when the client will show the event in-app,
+        // or when the trigger no longer holds (workout started, task done, workout moved/deleted).
+        if(Array.isArray(cancelIds)&&cancelIds.length){
+          let c=0;
+          for(const id of cancelIds){try{const raw=await env.KV.get(`notif:${id}`);if(raw){const n=JSON.parse(raw);if(n&&n.userId===userId){await env.KV.delete(`notif:${id}`);c++;}}}catch(_){}}
+          return json({ok:true,deleted:c,mode:'cancel'});
+        }
         const valid=new Set(Array.isArray(validIds)?validIds:[]);
         const list=await env.KV.list({prefix:'notif:'});
         let deleted=0;
@@ -162,20 +177,32 @@ export default {
   async scheduled(_,env){
     const now=Date.now();
     const list=await env.KV.list({prefix:'notif:'});
-    await Promise.all(list.keys.map(async({name})=>{
-      const notif=JSON.parse(await env.KV.get(name)||'null');
-      if(!notif||new Date(notif.fireAt).getTime()>now)return;
-      const sub=JSON.parse(await env.KV.get(`sub:${notif.userId}`)||'null');
-      if(sub){
-        try{
-          const r=await sendPush(sub,notif,env);
-          // Delete the subscription ONLY on 410 Gone (the spec-defined "permanently unsubscribed").
-          // A 404 on one send can be transient/gateway-specific; deleting on it wiped a still-valid
-          // registration, so the next /send-now answered 'no subscription' (404 'אין מנוי').
-          if(r.status===410)await env.KV.delete(`sub:${notif.userId}`);
-        }catch(e){console.error('sendPush failed:',e);}
+    // group DUE notifs by user so quiet hours + the 3/day lock cap + priority can be enforced per user
+    const due={};
+    for(const {name} of list.keys){
+      let notif;try{notif=JSON.parse(await env.KV.get(name)||'null');}catch(_){continue;}
+      if(!notif||new Date(notif.fireAt).getTime()>now)continue;
+      (due[notif.userId]=due[notif.userId]||[]).push({key:name,notif});
+    }
+    const hourTZ=ts=>{try{return +new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',hour:'2-digit',hour12:false}).formatToParts(ts).find(p=>p.type==='hour').value;}catch(_){return new Date(ts).getHours();}};
+    const ymdTZ=ts=>{try{return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(ts);}catch(_){return new Date(ts).toISOString().slice(0,10);}};
+    for(const userId in due){
+      const sub=JSON.parse(await env.KV.get(`sub:${userId}`)||'null');
+      const today=ymdTZ(now), ckey=`lockcount:${userId}:${today}`;
+      let lockCount=+(await env.KV.get(ckey)||0);
+      const items=due[userId].sort((a,b)=>(b.notif.priority||0)-(a.notif.priority||0));   // highest priority survives the cap
+      for(const {key,notif} of items){
+        const exempt=notif.userSet||notif.moment==='rest_end';          // user reminders + rest-end backup bypass cap+quiet
+        const lock=notif.channelLock!==false, alfred=notif.alfred!==false;
+        let send=true;
+        if(!exempt&&alfred&&lock){ const hr=hourTZ(now); if(hr>=22||hr<7)send=false; else if(lockCount>=3)send=false; }
+        if(send&&sub){
+          try{const r=await sendPush(sub,notif,env);if(r.status===410)await env.KV.delete(`sub:${userId}`);}catch(e){console.error('sendPush failed:',e);}
+          if(!exempt&&alfred&&lock)lockCount++;
+        }
+        await env.KV.delete(key);                                        // fire-once (sent or suppressed by cap/quiet)
       }
-      await env.KV.delete(name);
-    }));
+      try{await env.KV.put(ckey,String(lockCount),{expirationTtl:172800});}catch(_){}
+    }
   }
 };

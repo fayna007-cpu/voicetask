@@ -76,8 +76,11 @@
         // stage D: Alfred-initiated events obey the daily caps + quiet hours (user-set bypasses). A suppressed event
         // is STILL in the notification center, just not surfaced as a banner / on the lock screen.
         return ledger.list().then(function (list) {
-          var suppressed = ev.alfred && !ev.userSet && (capReached(list, ev.level, ev.level === 3 ? 'l3' : 'l2') || (base.channelLock && inQuiet()));
-          if (suppressed) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true }, meta));
+          // In-app suppression is ONLY the daily cap, applied to the event's OWN level (L1 is never capped).
+          // Quiet hours (22:00-07:00), the 3/day lock cap and PRI priority govern LOCK-SCREEN pushes only and
+          // are enforced in the worker (passed in the schedule payload), never on the visible in-app path.
+          var capped = ev.alfred && (ev.level === 2 ? capReached(list, 2, 'l2') : ev.level === 3 ? capReached(list, 3, 'l3') : false);
+          if (capped) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true }, meta));
           return surface(ev).then(function () { return ledger.mark(id, 'shown', meta); });
         });
       });
@@ -127,7 +130,7 @@
     var acts = (ev.actions || []).slice(0, 2);
     if (acts.length) {
       var row = document.createElement('div'); row.className = 'nf-b-acts';
-      acts.forEach(function (a) { var b = document.createElement('button'); b.className = 'nf-btn ' + (a.primary ? 'nf-btn-pri' : 'nf-btn-sec'); b.textContent = a.label; b.onclick = function (e) { e.stopPropagation(); try { a.action && a.action(ev); } catch (_) { } openDeep(ev, true); close(); }; row.appendChild(b); });
+      acts.forEach(function (a) { var b = document.createElement('button'); b.className = 'nf-btn ' + (a.primary ? 'nf-btn-pri' : 'nf-btn-sec'); b.textContent = a.label; b.onclick = function (e) { e.stopPropagation(); try { a.action && a.action(ev); } catch (_) { } if (a.navigate) openDeep(ev, true); close(); }; row.appendChild(b); });   // only navigate:true actions deep-link; snooze/דחה/dismiss never navigate
       wrap.appendChild(row);
     }
     var bar = document.createElement('div'); bar.className = 'nf-b-bar'; wrap.appendChild(bar);
