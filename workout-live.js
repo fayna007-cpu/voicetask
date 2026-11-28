@@ -152,7 +152,7 @@
     var el = document.createElement('div');
     el.id = 'wkLive'; el.className = 'wk-live'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.dir = 'rtl';
     el.innerHTML = '<div class="wk-lv-head"><button class="wk-lv-x" id="wkLvX" onclick="WorkoutLive.close()" aria-label="' + S.close + '">✕</button><div class="wk-lv-name" id="wkLvName"></div>'
-      + '<div class="wk-lv-hr"><div class="wk-lv-el" id="wkLvEl" dir="ltr"></div></div></div>'
+      + '<div class="wk-lv-hr"><div class="wk-lv-el" id="wkLvEl" dir="ltr"></div><span class="nf-wake" id="wkWakeInd" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>המסך נשאר ער</span></div></div>'
       // the coach slot: ALWAYS reserved in the live screen (a line appearing moves nothing), non-blocking, tap to dismiss
       // ONE scrolling column (coach slot + progress + content); the bar below is the only fixed part
       + '<div class="wk-lv-scroll" id="wkLvScroll"><div class="wk-coach-slot" id="wkCoachSlot" aria-live="polite"><div class="wk-mascot" id="wkMascot"></div><button class="wk-coach-line" id="wkCoachLine" onclick="WorkoutLive.coachHide()" tabindex="-1"></button></div>'
@@ -1317,10 +1317,10 @@
   function restPushCancel() { try { restSched().cancel(restPushId()); } catch (_) { } }
   // ── wake lock (feature-detected) + one-time hint ──
   function acquireWake() {
-    if (navigator.wakeLock && navigator.wakeLock.request) { navigator.wakeLock.request('screen').then(function (l) { wake = l; }).catch(function () { }); return; }
+    if (navigator.wakeLock && navigator.wakeLock.request) { navigator.wakeLock.request('screen').then(function (l) { wake = l; var w = $('wkWakeInd'); if (w) w.hidden = false; }).catch(function () { }); return; }   // V53 (E): show "המסך נשאר ער" while the screen is held awake
     try { if (!localStorage.getItem(KEY_HINT)) { ui.wakeHint = true; localStorage.setItem(KEY_HINT, '1'); } } catch (_) { }
   }
-  function releaseWake() { try { if (wake) wake.release(); } catch (_) { } wake = null; ui.wakeHint = false; }
+  function releaseWake() { try { if (wake) wake.release(); } catch (_) { } wake = null; ui.wakeHint = false; var w = $('wkWakeInd'); if (w) w.hidden = true; }
 
   // ── sound: resumed on the Start tap; a tick per set, a soft chime at rest end; no vibration ──
   var actx = null;
