@@ -48,7 +48,8 @@
   function markAll() { return tx('readwrite', function (os) { os.getAll().onsuccess = function (e) { (e.target.result || []).forEach(function (v) { if (!v.read) { v.read = true; os.put(v); } }); }; }); }
 
   function _clear() { return tx('readwrite', function (os) { os.clear(); }); }
-  root.WkInbox = { add: add, list: list, unreadCount: unreadCount, markRead: markRead, markAll: markAll, prune: prune, _clear: _clear, _DB: DB, _STORE: STORE, _CAP: CAP };
+  function del(id) { return tx('readwrite', function (os) { os.delete(String(id)); }); }   // S7 swipe/מחק: remove one item
+  root.WkInbox = { add: add, list: list, unreadCount: unreadCount, markRead: markRead, markAll: markAll, del: del, prune: prune, _clear: _clear, _DB: DB, _STORE: STORE, _CAP: CAP };
 
   // ── UI (page only): the notification center per ref 12 + the bell dot ──
   if (typeof document !== 'undefined') {
@@ -66,12 +67,16 @@
     function heCat(c) { return c === 'routine' ? 'שגרה' : c === 'task' ? 'משימה' : c === 'workout' ? 'אימון' : c; }   // V53 cleanup: raw English labels -> Hebrew
     function catLabel(c) { c = heCat(c); var workout = c === 'אימון'; return '<span class="wk-nc-cat ' + (workout ? 'wk-nc-cat-w' : 'wk-nc-cat-t') + '"><span class="wk-nc-cat-ic">' + (workout ? ICO.dumbbell : ICO.check) + '</span>' + esc(c) + '</span>'; }
 
+    var STATUS = { scheduled: 'נקבע', sent: 'נשלח', shown: 'התקבל', opened: 'נפתח', missed: 'נפספס' };   // S7 delivery-ledger status line
     function card(it) {
-      return '<button class="wk-nc-card' + (it.read ? '' : ' unread') + '" data-id="' + esc(it.id) + '" data-link="' + esc(it.deepLink || '') + '">'
+      var missed = /פספסת|באיחור/.test(it.title || '') || /היה ב-/.test(it.body || '');   // S7: missed items get a 3px warn side marker
+      return '<div class="wk-nc-card' + (it.read ? '' : ' unread') + (missed ? ' wk-nc-missed' : '') + '" data-id="' + esc(it.id) + '" data-link="' + esc(it.deepLink || '') + '">'
         + '<div class="wk-nc-head">' + catLabel(it.category) + '<span class="wk-nc-time">' + (it.read ? '' : '<span class="wk-nc-dot" aria-label="חדש"></span>') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'
         + '<div class="wk-nc-title">' + esc(it.title) + '</div>'
         + (it.body ? '<div class="wk-nc-body">' + esc(it.body) + '</div>' : '')
-        + '</button>';
+        + '<div class="wk-nc-status" data-sid="' + esc(it.id) + '"></div>'
+        + '<div class="wk-nc-acts"><button class="wk-nc-act" data-act="open" data-id="' + esc(it.id) + '">פתח</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button><button class="wk-nc-act del" data-act="del" data-id="' + esc(it.id) + '">מחק</button></div>'
+        + '</div>';
     }
     function render(el, items, unread) {
       var f = items.filter(function (it) { var c = heCat(it.category); return filter === 'all' || (filter === 'workout' && c === 'אימון') || (filter === 'routine' && c === 'שגרה') || (filter === 'task' && c === 'משימה'); });
@@ -88,6 +93,8 @@
       }
       html += '</div>';
       el.innerHTML = html;
+      // S7: fill each item's delivery-ledger status line from Notify.ledger (async; absent = blank)
+      try { if (root.Notify && Notify.ledger) el.querySelectorAll('.wk-nc-status').forEach(function (s) { Notify.ledger.get(s.getAttribute('data-sid')).then(function (r) { if (r && r.state && STATUS[r.state]) s.textContent = STATUS[r.state] + (r.suppressed ? ' · הושתק' : ''); }).catch(function () { }); }); } catch (_) { }
     }
     function openCenter() {
       var el = document.getElementById('wkInbox'); if (!el) { el = document.createElement('div'); el.id = 'wkInbox'; el.className = 'wk-nc'; el.setAttribute('dir', 'rtl'); el.setAttribute('role', 'dialog'); document.body.appendChild(el); }
@@ -97,8 +104,17 @@
           var x = ev.target.closest('.wk-nc-x'); if (x) { closeCenter(); return; }
           var ch = ev.target.closest('.wk-nc-chip'); if (ch) { filter = ch.getAttribute('data-f'); openCenter(); return; }
           var ma = ev.target.closest('.wk-nc-markall'); if (ma) { markAll().then(function () { refreshBell(); openCenter(); }); return; }
-          var c = ev.target.closest('.wk-nc-card'); if (c) { var id = c.getAttribute('data-id'), link = c.getAttribute('data-link'); markRead(id).then(function () { refreshBell(); if (link && window.WorkoutHome && link.indexOf('workout') === 0) { closeCenter(); try { WorkoutHome.openFromNotif({ id: id, payload: { type: 'workout' } }); } catch (e) { } } else { c.classList.remove('unread'); } }); return; }
+          var act = ev.target.closest('.wk-nc-act');   // S7 expanded actions פתח / דחה / מחק
+          if (act) { ev.stopPropagation(); var aid = act.getAttribute('data-id'), a = act.getAttribute('data-act'), ce = act.closest('.wk-nc-card');
+            if (a === 'del') { del(aid).then(function () { refreshBell(); openCenter(); }); return; }
+            if (a === 'snooze') { markRead(aid).then(function () { refreshBell(); if (ce) { ce.classList.remove('unread'); ce.classList.remove('expanded'); } }); return; }
+            var link2 = ce ? ce.getAttribute('data-link') : ''; markRead(aid).then(refreshBell); closeCenter(); if (link2 && window.WorkoutHome && link2.indexOf('workout') === 0) { try { WorkoutHome.openFromNotif({ id: aid, payload: { type: 'workout' } }); } catch (e) { } } return;
+          }
+          var c = ev.target.closest('.wk-nc-card'); if (c) { c.classList.toggle('expanded'); var id = c.getAttribute('data-id'); markRead(id).then(function () { refreshBell(); c.classList.remove('unread'); }); return; }
         };
+        // S7 swipe: drag a card left to delete
+        var sx = 0, sc = null; el.addEventListener('touchstart', function (e) { sc = e.target.closest('.wk-nc-card'); sx = e.touches[0].clientX; }, { passive: true });
+        el.addEventListener('touchend', function (e) { if (sc && sx && (sx - e.changedTouches[0].clientX) > 90) { var id = sc.getAttribute('data-id'); del(id).then(function () { refreshBell(); openCenter(); }); } sc = null; sx = 0; }, { passive: true });
       });
     }
     function closeCenter() { var el = document.getElementById('wkInbox'); if (el) el.classList.remove('on'); }

@@ -117,6 +117,9 @@
     chimed: 0, wakeHint: false, lastTap: 0, warm: {}, prog: null, dirty: false, dayIdx: 0, ex: null, exIdx: -1, ctx: null, ready: null, pick: null, after: null,
     coachAt: -1e9, coachLast: {}, coachSeen: {}, coachLine: null, restTouched: 0, fired: {}, soundOk: false };
   var timer = null, wake = null;
+  // V53 S6: the rest-end gentle sound toggle (default on)
+  function restSoundOn() { try { return localStorage.getItem('vt_rest_sound') !== '0'; } catch (_) { return true; } }
+  function restSoundSet(on) { try { localStorage.setItem('vt_rest_sound', on ? '1' : '0'); } catch (_) { } }
   // V53 moment 8 (long pause): 6 minutes idle during an active set -> decision sheet (המשך / סיים אימון)
   var idleT = 0;
   function resetIdle() { clearTimeout(idleT); if (ui.mode === 'live') idleT = setTimeout(longPause, 360000); }
@@ -1055,7 +1058,10 @@
         // next-set card per ref 05: 48px gold mascot ball + the LtR-isolated target (24px/800), under the "הסט הבא · N מתוך M" header, with the coach line
         + '<div class="wk-rest-next"><div class="wk-rest-next-h">' + S.nextSetOf(num(nIdx + 1), num(n)) + '</div>'
         + '<div class="wk-rest-next-row"><div class="wk-rest-next-ball" aria-hidden="true"></div>' + tgt(nt, true) + '</div>'
-        + (isLastNext ? '<div class="wk-lv-cap wk-rest-coach">' + S.restLastCoach + '</div>' : '') + '</div></div>';
+        + (isLastNext ? '<div class="wk-lv-cap wk-rest-coach">' + S.restLastCoach + '</div>' : '') + '</div>'
+        + '<label class="wk-rest-sound"><span>צליל עדין</span><input type="checkbox" id="wkRestSound"' + (restSoundOn() ? ' checked' : '') + ' onchange="WorkoutLive.restSoundSet(this.checked)"></label>'   // V53 S6: gentle-sound toggle (default on)
+        + '<div class="wk-rest-foot">כשהמסך נעול או שהאפליקציה ברקע, בסיום המנוחה מגיעה התראה למסך הנעילה. כשהיא פתוחה, הטבעת נסגרת בזהב והצליל מושמע.</div>'
+        + '</div>';
     } else if (active && !ui.editing) {
       var c = cur(), tg = t[Math.min(ex.sets.length, t.length - 1)];
       // the HERO is the set you are about to log (weight × reps, live with the steppers); the target is one muted line
@@ -1273,7 +1279,7 @@
       var a = W.dueAlert(W.restAlertSchedule(r.endsAt, now, ui.restTouched === r.endsAt), now, ui.fired);
       if (a) {
         W.restAlertSchedule(r.endsAt, now, false).forEach(function (x) { if (x.atMs <= now) ui.fired[x.atMs] = 1; });
-        sound('rest'); var first = a.kind === 'end' && ui.chimed !== r.endsAt;
+        if (restSoundOn()) sound('rest'); var first = a.kind === 'end' && ui.chimed !== r.endsAt;
         if (a.kind === 'end') { acquireWake(); if (first) { ui.chimed = r.endsAt; haptic(); restPushCancel(); } }   // A12b: haptic paired to the rest-end; B6: foreground = suppress the push (the in-app alert handled it)
         if (first) render(); else renderDock();                             // the rest card turns back into the set (once)
         if (first) coachArrive(true);
@@ -1722,7 +1728,7 @@
     }
     // {hint}: a near-PR beats the plain plan line; only when its own placeholders are present
     if (f.nearPR && t.exercise) v.hint = 'שיא אפשרי ב' + h(t.exercise);
-    else if (w.mins && w.exercises) v.hint = W.plural(numIso(w.mins) + ' דק׳, ' + numIso(w.exercises) + ' תרגילים');
+    else if (w.mins && w.exercises) { var _lk = (W.sortRecent(sessions()).filter(function (s) { return s && s.locker != null; })[0] || {}).locker; v.hint = W.plural(numIso(w.mins) + ' דק׳, ' + numIso(w.exercises) + ' תרגילים') + (_lk != null ? '. ' + S.lockerN(_lk) : ''); }   // V53 moment 2: include "תא N" in the morning/half-hour message
     return v;
   }
   // a notification tap: open the ready screen preloaded (never auto-start); "warm" focuses the warm-up; "mute" silences today
@@ -1814,7 +1820,7 @@
     conflict: conflict, cancelWorkout: cancelWorkout, sameAsLast: sameAsLast, peek: peek, undoSet: undoSet, finishAsk: finishAsk, nextEx: nextEx,
     testOn: function () { return enabled() && prefs().testMode; }, setTestMode: function (v) { setPref('testMode', !!v); var s = $('wkSheet'); if (s && s.classList.contains('on') && window.Workout) window.Workout.open(); },
     showPR: showPR, hidePR: hidePR, registerInfo: registerInfo, state: function () { return state ? copy(state) : null; }, mode: function () { return isOpen() ? ui.mode : null; },
-    isResting: function () { return !!(state && state.rest && state.rest.endsAt && Date.now() < state.rest.endsAt); } };   // V53: read-only — banners L1-2 + decision sheet wait for rest during an active set
+    isResting: function () { return !!(state && state.rest && state.rest.endsAt && Date.now() < state.rest.endsAt); }, restSoundSet: restSoundSet };   // V53: read-only — banners L1-2 + decision sheet wait for rest during an active set
   // Settings: ONE row "מצב בדיקת אימון" in the existing settings sheet (existing settings-row + rtoggle components)
   function injectSettings() {
     if ($('wkTestRow') || !enabled()) return;

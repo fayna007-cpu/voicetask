@@ -3008,3 +3008,21 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 /* V53 S5 Home card slot (moments 17/18 + coach/assistant card) — L2 black, colour border, under the header */
 .nf-home-card{position:relative;background:#000;border-radius:22px;padding:14px 16px 16px;margin:12px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 #nfHome:empty{display:none}
+
+/* V53 S7 notification-center extensions */
+.wk-nc-missed{border-inline-start:3px solid #E58A6B}
+.wk-nc-status{font-size:11px;color:#6F6B62;margin-top:6px;min-height:0}
+.wk-nc-status:empty{display:none}
+.wk-nc-acts{display:none;gap:8px;margin-top:10px}
+.wk-nc-card.expanded .wk-nc-acts{display:flex}
+.wk-nc-act{height:36px;border-radius:18px;padding:0 16px;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;background:transparent;border:1px solid rgba(255,255,255,.16);color:#F4F0E8}
+.wk-nc-act.del{color:#E58A6B;border-color:rgba(229,138,107,.5)}
+.wk-nc-card{cursor:pointer;text-align:start;width:100%}
+
+/* V53 S5: gold unread dot 9px + gold FAB count badge */
+.bnav-item.has-unread::after{width:9px;height:9px}
+.asst-fab-badge{background:linear-gradient(135deg,#E3C58A,#C9A45C)!important;color:#1A1405!important;border-color:#000!important}
+
+/* V53 S6: rest-sound toggle + footnote */
+.wk-rest-sound{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--text);margin:14px auto 0;max-width:420px}
+.wk-rest-foot{font-size:12px;color:#7D796F;line-height:1.5;margin:10px auto 0;max-width:420px;text-align:center}
