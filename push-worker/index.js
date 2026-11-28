@@ -41,9 +41,11 @@ async function vapidAuth(endpoint,pub,privJwk,subject){
 //   route notificationclick to the right deep link.
 // - actions: array of {action, title} — SW passes to showNotification.
 async function sendPush(sub,notif,env){
+  // V53 lock-screen text: strip emoji (ADDENDUM 1 #3 + cleanup of old emoji titles), collapse spaces, clamp
+  // title<=40 / body<=90, no trailing ellipsis.
+  const _ne=s=>String(s||'').replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}️\u{1F1E6}-\u{1F1FF}]/gu,'').replace(/\s+/g,' ').trim();
   const body={
-    // V53 lock-screen length: title<=40, body<=90, no emoji default, no trailing ellipsis
-    title:String(notif.title||'Alfred').slice(0,40),body:String(notif.body||'').slice(0,90),
+    title:_ne(notif.title||'Alfred').slice(0,40),body:_ne(notif.body).slice(0,90),
     icon:'./icon.svg',badge:'./icon.svg',dir:'rtl',vibrate:[200,100,200]
   };
   if(notif.actions&&Array.isArray(notif.actions))body.actions=notif.actions;

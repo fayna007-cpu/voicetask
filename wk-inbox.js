@@ -63,7 +63,8 @@
     var filter = 'all';
 
     function group(ts) { var t = ymd(ts), today = ymd(Date.now()), y = ymd(Date.now() - 86400000); return t === today ? 'היום' : t === y ? 'אתמול' : 'מוקדם יותר'; }
-    function catLabel(c) { var workout = c === 'אימון'; return '<span class="wk-nc-cat ' + (workout ? 'wk-nc-cat-w' : 'wk-nc-cat-t') + '"><span class="wk-nc-cat-ic">' + (workout ? ICO.dumbbell : ICO.check) + '</span>' + esc(workout ? 'אימון' : (c === 'משימה' ? 'משימה' : c)) + '</span>'; }
+    function heCat(c) { return c === 'routine' ? 'שגרה' : c === 'task' ? 'משימה' : c === 'workout' ? 'אימון' : c; }   // V53 cleanup: raw English labels -> Hebrew
+    function catLabel(c) { c = heCat(c); var workout = c === 'אימון'; return '<span class="wk-nc-cat ' + (workout ? 'wk-nc-cat-w' : 'wk-nc-cat-t') + '"><span class="wk-nc-cat-ic">' + (workout ? ICO.dumbbell : ICO.check) + '</span>' + esc(c) + '</span>'; }
 
     function card(it) {
       return '<button class="wk-nc-card' + (it.read ? '' : ' unread') + '" data-id="' + esc(it.id) + '" data-link="' + esc(it.deepLink || '') + '">'
@@ -73,12 +74,12 @@
         + '</button>';
     }
     function render(el, items, unread) {
-      var f = items.filter(function (it) { return filter === 'all' || (filter === 'workout' && it.category === 'אימון') || (filter === 'task' && it.category === 'משימה'); });
+      var f = items.filter(function (it) { var c = heCat(it.category); return filter === 'all' || (filter === 'workout' && c === 'אימון') || (filter === 'routine' && c === 'שגרה') || (filter === 'task' && c === 'משימה'); });
       var chip = function (k, label) { return '<button class="wk-nc-chip' + (filter === k ? ' on' : '') + '" data-f="' + k + '">' + label + '</button>'; };
       var html = '<div class="wk-nc-top"><button class="wk-nc-x" aria-label="סגור"></button><div class="wk-nc-h-wrap"><h2 class="wk-nc-h">התראות</h2></div>'
         + '<div class="wk-nc-sub-row"><span class="wk-nc-sub">' + (unread ? unread + ' חדשות' : 'אין חדשות') + '</span>'
         + '<button class="wk-nc-markall"' + (unread ? '' : ' disabled') + '>סמן הכל כנקרא</button></div>'
-        + '<div class="wk-nc-chips">' + chip('all', 'הכל') + chip('workout', 'אימון') + chip('task', 'משימות') + '</div></div><div class="wk-nc-scroll">';
+        + '<div class="wk-nc-chips">' + chip('all', 'הכל') + chip('workout', 'אימון') + chip('routine', 'שגרות') + chip('task', 'משימות') + '</div></div><div class="wk-nc-scroll">';   // S7: tabs הכל/אימון/שגרות/משימות
       if (!f.length) {
         html += '<div class="wk-nc-empty"><div class="wk-nc-empty-ic">' + ICO.bellOff + '</div><div class="wk-nc-empty-t">כאן יופיעו ההתראות שלך</div><div class="wk-nc-empty-s">כל תזכורת ועדכון נשמרים כאן, גם אם לא היית בסביבה.</div></div>';
       } else {
