@@ -11,6 +11,10 @@
   // voice/type -> colour family; trigger overrides to warn/green
   function fam(ev) { if (ev.trigger === 'warn') return 'warn'; if (ev.trigger === 'green') return 'green'; return (ev.voice === 'assistant' || ev.type === 'task' || ev.type === 'routine') ? 'lav' : 'gold'; }
   function prefix(ev) { return ev.voice === 'coach' || ev.type === 'workout' ? 'המאמן' : 'אלפרד'; }
+  // KILL SWITCH (default ON). Turn the whole V53 envelope off with:
+  //   localStorage.setItem('vt_notif_v53','0')  (then reload) — the scheduler + all in-app surfaces go silent and
+  //   the OLD behavior (daily popup, missed scan, local reminders) takes over again. Remove the key / set '1' to re-enable.
+  function enabled() { try { return localStorage.getItem('vt_notif_v53') !== '0'; } catch (_) { return true; } }
   var QUIET = [22, 7];                                  // 22:00–07:00
   var CAP = { l2: 4, l3: 2, lock: 3 };                  // Alfred-initiated daily caps
   var PRI = { workout_now: 4, rescue: 3, evening_before: 2, summary: 1 }; // lock-screen priority
@@ -25,6 +29,7 @@
     eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>'
   };
   function h(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function strip(s) { return String(s == null ? '' : s).replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}️\u{1F1E6}-\u{1F1FF}]/gu, '').replace(/\s+/g, ' ').trim(); }   // V53 cleanup (c): no emoji in any notification text
   function orbEl(family) {                               // a 40px vt-orb; gold for coach, lavender for assistant
     var cls = (family === 'lav') ? 'vt-orb--lav' : 'vt-orb--gold';
     var d = document.createElement('div'); d.className = 'nf-orb vt-orb ' + cls;
@@ -63,7 +68,11 @@
   //       title, body, actions:[{label,action,primary}], deepLink, channels:[...], sound:bool}
   function eid(ev) { return ev.moment + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.time ? (typeof ev.time === 'number' ? ev.time : +new Date(ev.time)) : 'now'); }
   function notify(ev) {
+    if (!enabled()) return Promise.resolve(false);   // kill switch: envelope off -> old behavior intact
     if (!ev || !ev.moment) return Promise.resolve(false);
+    try { return _notify(ev); } catch (e) { try { console.warn('[notify]', e && e.message); } catch (_) { } return Promise.resolve(false); }
+  }
+  function _notify(ev) {
     var id = ev.id || eid(ev); ev.id = id; ev.alfred = !ev.userSet; ev.level = ev.level || 1;
     ev.family = fam(ev);
     return ledger.get(id).then(function (prev) {
@@ -86,7 +95,7 @@
           return surface(ev).then(function () { return ledger.mark(id, 'shown', meta); });
         });
       });
-    }).then(function () { refreshBadge(); return true; });
+    }).then(function () { return true; });
   }
 
   function recordCenter(ev) {
@@ -95,7 +104,7 @@
       var cat = ev.type === 'workout' ? 'אימון' : ev.type === 'routine' ? 'שגרה' : 'משימה';
       // id matches the SW inbox-write format (type_id_stage) so a push and the in-app record dedup to ONE center item
       var cid = (ev.type || 'nf') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.stage || '');
-      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: ev.title || '', body: ev.body || '', deepLink: ev.deepLink || null });
+      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: strip(ev.title || ''), body: strip(ev.body || ''), deepLink: ev.deepLink || null });
     } catch (_) { }
   }
 
@@ -211,7 +220,8 @@
   // ── sync on open (C): reconcile ledger, show missed, renew pinned/badge ──
   function syncOnOpen() {
     try { refreshPinned(); } catch (_) { }
-    try { refreshBadge(); } catch (_) { }
+    try { if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(function(){}); } catch (_) { }   // #12: badge cleared when the app opens
+    try { if (root.WkInbox && WkInbox.list) WkInbox.list().then(function(rs){ (rs||[]).forEach(function(r){ if(/^nj_/.test(r.id)&&WkInbox.del) WkInbox.del(r.id); }); }); } catch (_) { }   // #8a: reset stale journey-test rows on open
     try { if (root.ensureSubscribed) root.ensureSubscribed(); } catch (_) { }   // C: renew the push subscription on every open (idempotent; server re-sync rides the existing scheduleSmartPushNotifs)
     try { schedulerTick(); } catch (_) { }   // surface any event that is already due, in-app
     return ledger.list().then(function (rows) {
@@ -275,11 +285,11 @@
     } else {
       actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
     }
-    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: moment === 'rescue' || moment === 'r_miss' ? 'warn' : undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: prefix + ' · ' + label, body: n.body || n.title || '', deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet };
+    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: moment === 'rescue' || moment === 'r_miss' ? 'warn' : undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: strip(prefix + ' · ' + label), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet };
   }
   var _sched = {};
   function schedulerTick() {
-    if (document.visibilityState !== 'visible') return;
+    if (!enabled() || document.visibilityState !== 'visible') return;   // kill switch
     try { moments(); } catch (_) { }   // standalone time-based moments (10,13,14,17,18,20)
     if (!root.buildSmartPushBatch) return;
     var now = Date.now(), batch = [];
@@ -324,7 +334,7 @@
   function firstName() { try { return (root.gAuth && gAuth.name && String(gAuth.name).split(' ')[0]) || ''; } catch (_) { return ''; } }
   function todaysTasks() { try { var t = root.tasks || []; var tod = ymd(Date.now()); return t.filter(function (x) { return x && !x.completed && x.datetime && ymd(+new Date(x.datetime)) === tod; }).sort(function (a, b) { return +new Date(a.datetime) - +new Date(b.datetime); }); } catch (_) { return []; } }
   function moments() {
-    if (document.visibilityState !== 'visible') return;
+    if (!enabled() || document.visibilityState !== 'visible') return;   // kill switch
     var now = Date.now(), hr = hourNow(), tod = ymd(now), nm = firstName();
     // 17 r_now_card: a task whose time has arrived (within the last 2h), not done -> Home card, L2 lavender
     try { var active = todaysTasks().filter(function (x) { var dt = +new Date(x.datetime); return dt <= now && now - dt < 2 * 3600000; })[0];
@@ -342,6 +352,6 @@
     try { if (hr === 8 && root.WorkoutLive) { var y = ymd(now - 86400000); var ss = (root.WorkoutLive.recentSessions ? WorkoutLive.recentSessions() : []); var didY = ss && ss.some(function (s) { return (s.dateStr || s.date || '').slice(0, 10) === y; }); if (didY) fire('morning_after', { type: 'workout', entity: { id: 'ma', label: 'אימון' }, time: tod + 'ma', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'coach', title: 'המאמן · סיכום אתמול', body: 'אימון טוב אתמול. היום מנוחה או קל.' }); } } catch (_) { }
   }
 
-  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
+  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, enabled: enabled, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
 })(typeof self !== 'undefined' ? self : this);

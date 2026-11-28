@@ -65,6 +65,12 @@
 
     function group(ts) { var t = ymd(ts), today = ymd(Date.now()), y = ymd(Date.now() - 86400000); return t === today ? 'היום' : t === y ? 'אתמול' : 'מוקדם יותר'; }
     function heCat(c) { return c === 'routine' ? 'שגרה' : c === 'task' ? 'משימה' : c === 'workout' ? 'אימון' : c; }   // V53 cleanup: raw English labels -> Hebrew
+    function itemDone(id) {   // S7 swipe "בוצע": complete the underlying entity per type (id = type_entity_stage)
+      try { var p = String(id).split('_'), type = p[0];
+        if (type === 'task') { var tid = +p[1], t = (root.tasks || []).find(function (x) { return x.id === tid; }); if (t && !t.completed && root.toggleDone) root.toggleDone(tid); }
+        else if (type === 'routine') { var rest = id.slice(8), m = rest.match(/^(.+?)__(.+)_[^_]*$/); if (m && root.toggleRoutineComplete) root.toggleRoutineComplete(m[1], m[2]); }
+      } catch (_) { }
+    }
     function catLabel(c) { c = heCat(c); var workout = c === 'אימון'; return '<span class="wk-nc-cat ' + (workout ? 'wk-nc-cat-w' : 'wk-nc-cat-t') + '"><span class="wk-nc-cat-ic">' + (workout ? ICO.dumbbell : ICO.check) + '</span>' + esc(c) + '</span>'; }
 
     var STATUS = { scheduled: 'נקבע', sent: 'נשלח', shown: 'התקבל', opened: 'נפתח', missed: 'נפספס' };   // S7 delivery-ledger status line
@@ -75,7 +81,8 @@
         + '<div class="wk-nc-title">' + esc(it.title) + '</div>'
         + (it.body ? '<div class="wk-nc-body">' + esc(it.body) + '</div>' : '')
         + '<div class="wk-nc-status" data-sid="' + esc(it.id) + '"></div>'
-        + '<div class="wk-nc-acts"><button class="wk-nc-act" data-act="open" data-id="' + esc(it.id) + '">פתח</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button><button class="wk-nc-act del" data-act="del" data-id="' + esc(it.id) + '">מחק</button></div>'
+        + '<div class="wk-nc-acts"><button class="wk-nc-act" data-act="open" data-id="' + esc(it.id) + '">פתח</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button></div>'   // expanded (tap): פתח / דחה
+        + '<div class="wk-nc-swipe"><button class="wk-nc-act" data-act="done" data-id="' + esc(it.id) + '">בוצע</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button><button class="wk-nc-act del" data-act="del" data-id="' + esc(it.id) + '">מחק</button></div>'   // S7 swipe: בוצע / דחה / מחק
         + '</div>';
     }
     function render(el, items, unread) {
@@ -100,12 +107,14 @@
       var el = document.getElementById('wkInbox'); if (!el) { el = document.createElement('div'); el.id = 'wkInbox'; el.className = 'wk-nc'; el.setAttribute('dir', 'rtl'); el.setAttribute('role', 'dialog'); document.body.appendChild(el); }
       Promise.all([list(), unreadCount()]).then(function (r) {
         render(el, r[0], r[1]); el.classList.add('on');
+        try { if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(function () { }); } catch (_) { }   // #12: badge cleared when the center is read
         el.onclick = function (ev) {
           var x = ev.target.closest('.wk-nc-x'); if (x) { closeCenter(); return; }
           var ch = ev.target.closest('.wk-nc-chip'); if (ch) { filter = ch.getAttribute('data-f'); openCenter(); return; }
           var ma = ev.target.closest('.wk-nc-markall'); if (ma) { markAll().then(function () { refreshBell(); openCenter(); }); return; }
           var act = ev.target.closest('.wk-nc-act');   // S7 expanded actions פתח / דחה / מחק
           if (act) { ev.stopPropagation(); var aid = act.getAttribute('data-id'), a = act.getAttribute('data-act'), ce = act.closest('.wk-nc-card');
+            if (a === 'done') { itemDone(aid); markRead(aid).then(function () { del(aid).then(function () { refreshBell(); openCenter(); }); }); return; }
             if (a === 'del') { del(aid).then(function () { refreshBell(); openCenter(); }); return; }
             if (a === 'snooze') { markRead(aid).then(function () { refreshBell(); if (ce) { ce.classList.remove('unread'); ce.classList.remove('expanded'); } }); return; }
             var link2 = ce ? ce.getAttribute('data-link') : ''; markRead(aid).then(refreshBell); closeCenter(); if (link2 && window.WorkoutHome && link2.indexOf('workout') === 0) { try { WorkoutHome.openFromNotif({ id: aid, payload: { type: 'workout' } }); } catch (e) { } } return;
@@ -114,7 +123,7 @@
         };
         // S7 swipe: drag a card left to delete
         var sx = 0, sc = null; el.addEventListener('touchstart', function (e) { sc = e.target.closest('.wk-nc-card'); sx = e.touches[0].clientX; }, { passive: true });
-        el.addEventListener('touchend', function (e) { if (sc && sx && (sx - e.changedTouches[0].clientX) > 90) { var id = sc.getAttribute('data-id'); del(id).then(function () { refreshBell(); openCenter(); }); } sc = null; sx = 0; }, { passive: true });
+        el.addEventListener('touchend', function (e) { if (sc && sx) { var dx = sx - e.changedTouches[0].clientX; if (dx > 55) sc.classList.add('swiped'); else if (dx < -40) sc.classList.remove('swiped'); } sc = null; sx = 0; }, { passive: true });   // swipe left reveals בוצע/דחה/מחק, swipe right hides
       });
     }
     function closeCenter() { var el = document.getElementById('wkInbox'); if (el) el.classList.remove('on'); }

@@ -5174,6 +5174,7 @@ async function scheduleToPushServer(notifications){
   catch(e){console.warn('scheduleToPushServer:',e);}
 }
 function scheduleNotifications(){
+  if(window.Notify&&Notify.enabled())return;   // V53: the envelope + push pipeline deliver task/routine reminders once; old local notifs stand down (kill switch restores them)
   if(!('Notification' in window)||Notification.permission!=='granted')return;
   const now=new Date();
   const pushNotifs=[];
@@ -9868,6 +9869,7 @@ function msDismiss(pendingId,days){
 // Kick off periodic scan while app is open
 let _msScanTimer=null;
 function startMissedScanLoop(){
+  if(window.Notify&&Notify.enabled())return;   // V53: moment 19 (r_miss) handles missed items in-app; old missed-scan popups stand down
   if(_msScanTimer)return;
   const run=async()=>{
     try{scanMissedItems();}catch(_){}
@@ -12042,6 +12044,7 @@ function testDailyPopup(){
   setTimeout(showDailyPopup,300);
 }
 function maybeShowDailyPopup(){
+  if(window.Notify&&Notify.enabled())return;   // V53: moments 14/17/18/19 cover the daily task popup; stands down under the envelope
   const today=_ymd(new Date());
   if(localStorage.getItem('vt_dp_shown')===today)return;
   const s=getDpSettings();
