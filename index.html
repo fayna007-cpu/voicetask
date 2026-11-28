@@ -23,6 +23,7 @@
 <script src="wk-insights.js"></script>
 <script src="wk-inbox.js"></script>
 <script src="workout-live.js"></script>
+<script src="notify.js"></script>
 <link rel="preload" href="heebo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="heebo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="frank-ruhl.woff2" as="font" type="font/woff2" crossorigin>
@@ -2015,6 +2016,9 @@ if('serviceWorker' in navigator){
       console.log('[v2:sw] activated version:',m.version);
       return;
     }
+    // V53: SW showed a system push while the client is open -> mark that event shown so the client
+    // does NOT also surface an in-app card for the same id (center dedup is by the shared id).
+    if(m.type==='VT_NOTIF_SHOWN'&&m.id){ try{window.Notify&&Notify.ledger.mark(m.id,'shown');}catch(_){} return; }
     // Warm-client deep-link path — fired when user taps a notification while
     // the app is running (foreground OR minimized). SW also called focus()
     // and possibly client.navigate(), but the router runs regardless so the
@@ -2174,7 +2178,7 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);}
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
   if(!gAuth)return;

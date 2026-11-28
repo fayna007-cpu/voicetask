@@ -207,6 +207,7 @@
   function syncOnOpen() {
     try { refreshPinned(); } catch (_) { }
     try { refreshBadge(); } catch (_) { }
+    try { if (root.ensureSubscribed) root.ensureSubscribed(); } catch (_) { }   // C: renew the push subscription on every open (idempotent; server re-sync rides the existing scheduleSmartPushNotifs)
     return ledger.list().then(function (rows) {
       var now = Date.now();
       rows.forEach(function (r) {
