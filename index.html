@@ -2865,6 +2865,18 @@ async function testFollowupNow(){
 // V53 kill switch (iPhone-usable): toggle the whole notification envelope. OFF restores the old behavior
 // (daily popup, missed scan, local reminders) — a reload applies it cleanly so those mechanisms run again.
 function toggleNotifV53(on){ try{localStorage.setItem('vt_notif_v53',on?'1':'0');}catch(_){} try{location.reload();}catch(_){} }
+// Addendum 1 #9 (workout): a STARTED / MOVED / EDITED / DELETED workout must cancel its pending lock-screen pushes
+// NOW, not on the next open. Same path as tasks: rebuild the batch -> cleanupPushServer(validIds) drops the stale
+// ids and the server cancels them. The real push ids are wk_<stage>_<routineId>_<instance.dt> with stages from
+// WorkoutHome.notifs (eveningBefore/morning/warmup/unlock/rescue/postWorkout); we never re-derive them by hand —
+// the reschedule lets buildSmartPushBatch -> WkBrief recompute what is still valid. On START this is correct only
+// once the instance's draft is open: WkBrief then excludes unlock+rescue (wk-brief.js:140-148), so "time to go"
+// never fires after an early start. begin() therefore calls this AFTER dispatching START; move/edit/delete/skip
+// reach the same reschedule through saveRoutines(). Gated on the V53 envelope so the kill switch restores old behavior.
+function nfWorkoutCancel(routineId,dateStr,reschedule){
+  try{ if(window.Notify&&Notify.enabled()&&typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs(); }catch(_){}
+}
+window.nfWorkoutCancel=nfWorkoutCancel;
 function onV2ToggleChange(on){
   notifV2SetEnabled(on);
   toast(on?'v2 מופעל — התראות יסוננו לפי סטטוס':'v2 כבוי — התנהגות רגילה');
@@ -4070,7 +4082,7 @@ function migrateRoutine(r){
     preferredDays:r.days||[],timeWindow:'specific',specificTime:r.time||'09:00',
     weeklyReminderDay:-1,weeklyReminderTime:'08:00',scheduledWeeks:{}};
 }
-function saveRoutines(){localStorage.setItem('vt_routines',JSON.stringify(routines));try{shadowRoutines();}catch(e){console.error('[notif_state] shadowRoutines in saveRoutines() threw',e);notifV2BumpWriteFailure();}}
+function saveRoutines(){localStorage.setItem('vt_routines',JSON.stringify(routines));try{shadowRoutines();}catch(e){console.error('[notif_state] shadowRoutines in saveRoutines() threw',e);notifV2BumpWriteFailure();}try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}}   // addendum 9: any routine/workout edit/move/skip/delete reschedules now -> cleanupPushServer cancels stale pushes immediately
 
 function getPrevWeekKey(){
   const d=new Date();d.setDate(d.getDate()-7);return getWeekKey(d);
@@ -4898,6 +4910,7 @@ function getBestEnergyDay(routineId){
 
 // ── Weekly Pattern Card ───────────────────────────────────
 function maybeShowWeeklyRoutinePattern(){
+  if(window.Notify&&Notify.enabled())return;   // V53: overlaps moment 20 (Sunday) -> gated so the user gets ONE weekly message
   const today=new Date();
   if(today.getDay()!==0)return; // only Sunday
   const key='vt_wpc_shown';
@@ -10135,6 +10148,7 @@ function alfredSetAddress(form){
 
 // ── Weekly letter from Alfred (Sunday evening) ──
 function maybeWeeklyLetter(){
+  if(window.Notify&&Notify.enabled())return;   // V53: moment 20 (Sunday weekly summary) is the single weekly message under the envelope; kill switch restores this
   const now=new Date();
   // Sunday evening 20:00-22:00
   if(now.getDay()!==0)return;
@@ -10181,6 +10195,32 @@ function buildWeeklyLetter(){
   if(pending>0)obs.push('💡 השבוע הבא: '+pending+' חשבונות ממתינים.');
   return `✉️ **מכתב שבועי מאלפרד**\n\nאדוני,\n\nסיכום השבוע שחלף:\n\n📌 ${doneTasks} משימות הושלמו${totalThisWeek?' מתוך '+totalThisWeek:''}\n🔄 ${routinesCount} מופעי שגרה בוצעו\n💳 ${billsPaid.length} חשבונות סולקו\n\n${obs.join('\n')||'שבוע שגרתי. נמשיך הלאה.'}\n\nמצפה לעוד שבוע מוצלח.\n\n— Alfred`;
 }
+// V53 moment 20 (Sunday weekly summary) = the ONE weekly message under the envelope. maybeWeeklyLetter +
+// maybeShowWeeklyRoutinePattern are gated off when Notify is enabled, so NO content is lost: this writes the full
+// weekly letter — with the routine-pattern lines folded in — to the chat ONCE per week (the same persistent surface
+// the letter always used, reachable from Home), and returns a short emoji-free fact for the moment-20 card/push body
+// (S8: lock body <=90 chars, no emoji). Idempotent across repeated Sunday scheduler ticks via the weekly date key.
+function nfWeeklySummary(){
+  try{
+    const now=new Date();
+    const key='vt_weekly_letter_'+now.toISOString().slice(0,10);
+    let letter=(typeof buildWeeklyLetter==='function')?buildWeeklyLetter():'';
+    const pat=(typeof buildWeeklyPatternLines==='function')?buildWeeklyPatternLines():[];
+    if(letter&&pat&&pat.length)letter+='\n\n📊 **דפוס שבועי בשגרות**\n'+pat.join('\n');   // fold the routine-pattern feature into the same weekly message so nothing is lost
+    if(letter&&!localStorage.getItem(key)){
+      chatHistory.push({role:'model',parts:[{text:letter}],ts:Date.now()});
+      saveChatHistory();
+      localStorage.setItem(key,'1');
+    }
+  }catch(_){}
+  try{
+    const n2=new Date(),ws=new Date(n2);ws.setDate(n2.getDate()-7);
+    const dt=tasks.filter(t=>t.completed&&t.datetime&&new Date(t.datetime)>=ws).length;
+    const rc=routines.filter(r=>r.enabled).reduce((s,r)=>s+(r.completedDates||[]).filter(d=>new Date(d)>=ws).length,0);
+    return dt+' משימות ו-'+rc+' שגרות השבוע. המכתב המלא בצ׳אט.';
+  }catch(_){return 'סיכום השבוע מוכן בצ׳אט.';}
+}
+window.nfWeeklySummary=nfWeeklySummary;
 
 function buildAlfredHelpText(){
   const name=agentPersona.name||'אלפרד';

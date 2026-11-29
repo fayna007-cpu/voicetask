@@ -3041,7 +3041,7 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .lux .wk-hero .wk-card-btn{min-height:46px;border-radius:23px;font-size:16px}
 /* S5 Home task rows (the task list exists only on Home) */
 .lux .card .task-txt{font-weight:500}
-.lux .card .task-time{font-size:12px;color:#9A968C}
+.lux .card .card-date{font-size:12px;color:#9A968C}
 .lux .card .done-btn{width:22px;height:22px;border:1.6px solid #5C584F;border-radius:50%;box-sizing:border-box}
 /* S6 rest-end screen ONLY (live mode): ring 260px / 5px stroke / 14px glow @12%, orb 128, CTA h58 r29 18/800 */
 .lux .wk-live[data-mode=live] .wk-ring-xl{width:260px;height:260px;filter:drop-shadow(0 0 14px rgba(212,176,106,.12))}

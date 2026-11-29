@@ -240,6 +240,7 @@
     testQ = c.test ? [] : null;
     dispatch({ type: 'START', at: draft.startedAt, locker: R.locker, program: { id: p.id, name: p.days.length > 1 ? p.name + ' · ' + d.name : p.name, exercises: copy(d.exercises) },
       dayId: d.id, dayName: d.name, routineId: c.routineId, dateStr: c.dateStr, goal: p.goal, mode: R.mode, test: c.test ? true : null, coachMode: draft.prefs.coachMode });
+    try { if (!c.test && c.routineId && window.nfWorkoutCancel) nfWorkoutCancel(c.routineId, c.dateStr || ''); } catch (_) { }   // addendum 1 #9: AFTER the draft is persisted -> rebuild the batch so WkBrief drops this instance's unlock+rescue (no "time to go" after an early start)
     ui.view = 0; ui.pend = {}; ui.extra = {}; ui.editing = null; ui.effort = null; ui.exists = false; ui.err = ''; ui.chimed = 0; ui.warm = {}; ui.stack = [];
     ui.coachSeen = {}; ui.coachLast = {}; ui.coachAt = -1e9; ui.coachLine = null; ui.fired = {}; ui.restTouched = 0;
     acquireWake(); hideBanner(); go('live');
