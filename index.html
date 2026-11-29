@@ -23,6 +23,7 @@
 <script src="wk-insights.js"></script>
 <script src="wk-inbox.js"></script>
 <script src="workout-live.js"></script>
+<script src="notify.js"></script>
 <link rel="preload" href="heebo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="heebo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="frank-ruhl.woff2" as="font" type="font/woff2" crossorigin>
@@ -509,6 +510,13 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
           <div class="settings-row-sub">כפתורי "בוצע"/"דחה" בהתראה + סינון התראות למשימות שכבר טופלו · תכונה בבדיקה</div>
         </div>
         <label class="rtoggle"><input type="checkbox" id="v2-toggle" onchange="onV2ToggleChange(this.checked)"><span class="rtoggle-sl"></span></label>
+      </div>
+      <div class="settings-row" style="cursor:default">
+        <div class="settings-row-body">
+          <div class="settings-row-title">מעטפת התראות חדשה</div>
+          <div class="settings-row-sub">באנרים, כרטיסי בית וסנכרון התראות חכם. כיבוי מחזיר להתנהגות הישנה מיד.</div>
+        </div>
+        <label class="rtoggle"><input type="checkbox" id="nf-v53-toggle" checked onchange="toggleNotifV53(this.checked)"><span class="rtoggle-sl"></span></label>
       </div>
       <div class="settings-row" onclick="testV2PushNow()">
         <div class="settings-row-ico" style="background:oklch(0.55 0.18 285 / 0.2);color:oklch(0.78 0.18 285)">🧪</div>
@@ -2015,6 +2023,9 @@ if('serviceWorker' in navigator){
       console.log('[v2:sw] activated version:',m.version);
       return;
     }
+    // V53: SW showed a system push while the client is open -> mark that event shown so the client
+    // does NOT also surface an in-app card for the same id (center dedup is by the shared id).
+    if(m.type==='VT_NOTIF_SHOWN'&&m.id){ try{window.Notify&&Notify.ledger.mark(m.id,'shown');}catch(_){} return; }
     // Warm-client deep-link path — fired when user taps a notification while
     // the app is running (foreground OR minimized). SW also called focus()
     // and possibly client.navigate(), but the router runs regardless so the
@@ -2174,7 +2185,7 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();}catch(_){}}});}}
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
   if(!gAuth)return;
@@ -2226,6 +2237,7 @@ function openSettings(){
   document.getElementById('settingsSheet').classList.add('on');
   try{loadMissedSettingsToDom();}catch(_){}
   try{const v2=document.getElementById('v2-toggle');if(v2)v2.checked=notifV2Enabled();}catch(_){}
+  try{const nf=document.getElementById('nf-v53-toggle');if(nf)nf.checked=(localStorage.getItem('vt_notif_v53')!=='0');}catch(_){}
   loadNotifSettings();
   renderPushJourney();
 }
@@ -2850,6 +2862,21 @@ async function testFollowupNow(){
   }catch(_){}
 }
 
+// V53 kill switch (iPhone-usable): toggle the whole notification envelope. OFF restores the old behavior
+// (daily popup, missed scan, local reminders) — a reload applies it cleanly so those mechanisms run again.
+function toggleNotifV53(on){ try{localStorage.setItem('vt_notif_v53',on?'1':'0');}catch(_){} try{location.reload();}catch(_){} }
+// Addendum 1 #9 (workout): a STARTED / MOVED / EDITED / DELETED workout must cancel its pending lock-screen pushes
+// NOW, not on the next open. Same path as tasks: rebuild the batch -> cleanupPushServer(validIds) drops the stale
+// ids and the server cancels them. The real push ids are wk_<stage>_<routineId>_<instance.dt> with stages from
+// WorkoutHome.notifs (eveningBefore/morning/warmup/unlock/rescue/postWorkout); we never re-derive them by hand —
+// the reschedule lets buildSmartPushBatch -> WkBrief recompute what is still valid. On START this is correct only
+// once the instance's draft is open: WkBrief then excludes unlock+rescue (wk-brief.js:140-148), so "time to go"
+// never fires after an early start. begin() therefore calls this AFTER dispatching START; move/edit/delete/skip
+// reach the same reschedule through saveRoutines(). Gated on the V53 envelope so the kill switch restores old behavior.
+function nfWorkoutCancel(routineId,dateStr,reschedule){
+  try{ if(window.Notify&&Notify.enabled()&&typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs(); }catch(_){}
+}
+window.nfWorkoutCancel=nfWorkoutCancel;
 function onV2ToggleChange(on){
   notifV2SetEnabled(on);
   toast(on?'v2 מופעל — התראות יסוננו לפי סטטוס':'v2 כבוי — התנהגות רגילה');
@@ -3483,6 +3510,7 @@ async function syncAllPending(){
 }
 function save(){localStorage.setItem('vt2',JSON.stringify(tasks));updateBadge();try{shadowTasks();}catch(e){console.error('[notif_state] shadowTasks in save() threw',e);notifV2BumpWriteFailure();}}
 function toggleDone(id){const t=tasks.find(x=>x.id===id);if(t){const wasComp=t.completed;t.completed=!t.completed;vibrate(8);save();
+  if(t.completed){try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}}   // addendum 9: task done -> reschedule + cleanupPushServer cancels its pending push now
   if(!wasComp&&t.completed&&t.wasRescheduled&&typeof bumpMissedStat==='function'){try{bumpMissedStat('totalCompletedAfterReschedule','task');delete t.wasRescheduled;save();}catch(_){}}
   render();}}
 function toggleTaskImportant(id){
@@ -4054,7 +4082,7 @@ function migrateRoutine(r){
     preferredDays:r.days||[],timeWindow:'specific',specificTime:r.time||'09:00',
     weeklyReminderDay:-1,weeklyReminderTime:'08:00',scheduledWeeks:{}};
 }
-function saveRoutines(){localStorage.setItem('vt_routines',JSON.stringify(routines));try{shadowRoutines();}catch(e){console.error('[notif_state] shadowRoutines in saveRoutines() threw',e);notifV2BumpWriteFailure();}}
+function saveRoutines(){localStorage.setItem('vt_routines',JSON.stringify(routines));try{shadowRoutines();}catch(e){console.error('[notif_state] shadowRoutines in saveRoutines() threw',e);notifV2BumpWriteFailure();}try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}}   // addendum 9: any routine/workout edit/move/skip/delete reschedules now -> cleanupPushServer cancels stale pushes immediately
 
 function getPrevWeekKey(){
   const d=new Date();d.setDate(d.getDate()-7);return getWeekKey(d);
@@ -4692,6 +4720,7 @@ function toggleRoutineComplete(routineId,dateStr,opts){
   if(!r.completedDates)r.completedDates=[];
   const idx=r.completedDates.indexOf(dateStr);
   if(idx===-1){
+    try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}   // addendum 9: routine done -> reschedule cancels its pending push now
     const silent=!!(opts&&opts.silent);                       // the workout summary's effort replaces the energy popup
     r.completedDates.push(dateStr);if(!silent)vibrate([10,30,10]);toast('כל הכבוד! 🎉');
     saveRoutines();
@@ -4881,6 +4910,7 @@ function getBestEnergyDay(routineId){
 
 // ── Weekly Pattern Card ───────────────────────────────────
 function maybeShowWeeklyRoutinePattern(){
+  if(window.Notify&&Notify.enabled())return;   // V53: overlaps moment 20 (Sunday) -> gated so the user gets ONE weekly message
   const today=new Date();
   if(today.getDay()!==0)return; // only Sunday
   const key='vt_wpc_shown';
@@ -5138,13 +5168,39 @@ async function pushPostRetry(path,payload){
   return r;
 }
 window.pushPostRetry=pushPostRetry;
+// V53: tag each scheduled push with the envelope fields the worker needs (moment/level/alfred/userSet/
+// priority/channelLock + eventId for SW dedup), derived from the notif's payload {type,stage}. User-set
+// task times bypass the cap+quiet; workout "time to go" + rescue carry the highest lock priority.
+function nfEnrich(n){
+  try{ var p=n.payload||{}; if(!p.type)return n; var s=p.stage||''; n.channelLock=true; n.payload=Object.assign({},p,{eventId:n.id});
+    if(p.type==='workout'){ n.alfred=true;
+      if(s==='restEnd'){n.moment='rest_end';n.level=1;}
+      else if(/unlock|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;n.quietBypass=true;}
+      else if(/rescue/.test(s)){n.moment='rescue';n.level=3;n.priority=3;}
+      else if(/eve/.test(s)){n.moment='evening_before';n.level=2;n.priority=2;}
+      else if(/morn/.test(s)){n.moment='workout_morning';n.level=2;}
+      else if(/half|pre|30/.test(s)){n.moment='half_hour';n.level=2;n.quietBypass=true;}
+      else if(/review|weekly/.test(s)){n.moment='weekly_summary';n.level=1;n.priority=1;}
+      else {n.level=n.level||1;}
+    } else if(p.type==='task'||p.type==='routine'){
+      if(s==='primary'){n.userSet=true;n.moment='r_at_time';n.level=3;}   // the user chose this time -> bypass cap/quiet
+      else { n.alfred=true;
+        if(/morn/.test(s)){n.moment='r_morning_summary';n.level=1;}
+        else if(/overdue|followup/.test(s)){n.moment='r_miss';n.level=2;}
+        else {n.moment='r_before_time';n.level=2;n.quietBypass=true;} }
+    }
+  }catch(_){}
+  return n;
+}
 async function scheduleToPushServer(notifications){
   if(PUSH_SERVER.includes('REPLACE'))return;
   const userId=gAuth?.email||'anon';
+  try{(notifications||[]).forEach(nfEnrich);}catch(_){}
   try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
   catch(e){console.warn('scheduleToPushServer:',e);}
 }
 function scheduleNotifications(){
+  if(window.Notify&&Notify.enabled())return;   // V53: the envelope + push pipeline deliver task/routine reminders once; old local notifs stand down (kill switch restores them)
   if(!('Notification' in window)||Notification.permission!=='granted')return;
   const now=new Date();
   const pushNotifs=[];
@@ -9839,6 +9895,7 @@ function msDismiss(pendingId,days){
 // Kick off periodic scan while app is open
 let _msScanTimer=null;
 function startMissedScanLoop(){
+  if(window.Notify&&Notify.enabled())return;   // V53: moment 19 (r_miss) handles missed items in-app; old missed-scan popups stand down
   if(_msScanTimer)return;
   const run=async()=>{
     try{scanMissedItems();}catch(_){}
@@ -10091,6 +10148,7 @@ function alfredSetAddress(form){
 
 // ── Weekly letter from Alfred (Sunday evening) ──
 function maybeWeeklyLetter(){
+  if(window.Notify&&Notify.enabled())return;   // V53: moment 20 (Sunday weekly summary) is the single weekly message under the envelope; kill switch restores this
   const now=new Date();
   // Sunday evening 20:00-22:00
   if(now.getDay()!==0)return;
@@ -10137,6 +10195,32 @@ function buildWeeklyLetter(){
   if(pending>0)obs.push('💡 השבוע הבא: '+pending+' חשבונות ממתינים.');
   return `✉️ **מכתב שבועי מאלפרד**\n\nאדוני,\n\nסיכום השבוע שחלף:\n\n📌 ${doneTasks} משימות הושלמו${totalThisWeek?' מתוך '+totalThisWeek:''}\n🔄 ${routinesCount} מופעי שגרה בוצעו\n💳 ${billsPaid.length} חשבונות סולקו\n\n${obs.join('\n')||'שבוע שגרתי. נמשיך הלאה.'}\n\nמצפה לעוד שבוע מוצלח.\n\n— Alfred`;
 }
+// V53 moment 20 (Sunday weekly summary) = the ONE weekly message under the envelope. maybeWeeklyLetter +
+// maybeShowWeeklyRoutinePattern are gated off when Notify is enabled, so NO content is lost: this writes the full
+// weekly letter — with the routine-pattern lines folded in — to the chat ONCE per week (the same persistent surface
+// the letter always used, reachable from Home), and returns a short emoji-free fact for the moment-20 card/push body
+// (S8: lock body <=90 chars, no emoji). Idempotent across repeated Sunday scheduler ticks via the weekly date key.
+function nfWeeklySummary(){
+  try{
+    const now=new Date();
+    const key='vt_weekly_letter_'+now.toISOString().slice(0,10);
+    let letter=(typeof buildWeeklyLetter==='function')?buildWeeklyLetter():'';
+    const pat=(typeof buildWeeklyPatternLines==='function')?buildWeeklyPatternLines():[];
+    if(letter&&pat&&pat.length)letter+='\n\n📊 **דפוס שבועי בשגרות**\n'+pat.join('\n');   // fold the routine-pattern feature into the same weekly message so nothing is lost
+    if(letter&&!localStorage.getItem(key)){
+      chatHistory.push({role:'model',parts:[{text:letter}],ts:Date.now()});
+      saveChatHistory();
+      localStorage.setItem(key,'1');
+    }
+  }catch(_){}
+  try{
+    const n2=new Date(),ws=new Date(n2);ws.setDate(n2.getDate()-7);
+    const dt=tasks.filter(t=>t.completed&&t.datetime&&new Date(t.datetime)>=ws).length;
+    const rc=routines.filter(r=>r.enabled).reduce((s,r)=>s+(r.completedDates||[]).filter(d=>new Date(d)>=ws).length,0);
+    return dt+' משימות ו-'+rc+' שגרות השבוע. המכתב המלא בצ׳אט.';
+  }catch(_){return 'סיכום השבוע מוכן בצ׳אט.';}
+}
+window.nfWeeklySummary=nfWeeklySummary;
 
 function buildAlfredHelpText(){
   const name=agentPersona.name||'אלפרד';
@@ -12013,6 +12097,7 @@ function testDailyPopup(){
   setTimeout(showDailyPopup,300);
 }
 function maybeShowDailyPopup(){
+  if(window.Notify&&Notify.enabled())return;   // V53: moments 14/17/18/19 cover the daily task popup; stands down under the envelope
   const today=_ymd(new Date());
   if(localStorage.getItem('vt_dp_shown')===today)return;
   const s=getDpSettings();

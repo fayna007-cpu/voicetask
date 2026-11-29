@@ -1,6 +1,6 @@
-const V = 'alfred-v51';
+const V = 'alfred-v53';
 // deploy: journey push detection (4-min tolerance + nj routing) [v50]
-const STATIC = ['./manifest.json', './icon.svg', './hebrew-time.js', './routine-schedule.js', './workout-core.js', './workout.js', './wk-copy.js', './wk-coach.js', './wk-mascot.js', './wk-brief.js', './wk-insights.js', './wk-inbox.js', './workout-live.js', './heebo.woff2', './heebo-latin.woff2', './heebo-latin-ext.woff2', './frank-ruhl.woff2'];
+const STATIC = ['./manifest.json', './icon.svg', './hebrew-time.js', './routine-schedule.js', './workout-core.js', './workout.js', './wk-copy.js', './wk-coach.js', './wk-mascot.js', './wk-brief.js', './wk-insights.js', './wk-inbox.js', './workout-live.js', './notify.js', './heebo.woff2', './heebo-latin.woff2', './heebo-latin-ext.woff2', './frank-ruhl.woff2'];
 try { importScripts('./wk-inbox.js'); } catch (e) { }   // J9: the inbox store (WkInbox) is available in the SW too
 
 // ═══════════════════════════════════════════════════════════════════
@@ -188,7 +188,9 @@ self.addEventListener('push', e => {
   const payload=data.payload||data.data||null;
   // HOTFIX pop: a UNIQUE tag per notification (never the shared 'vt-push', which made iOS silently replace/coalesce
   // one notification over another with no re-alert) + renotify so even a same-tag update actually pops again.
-  const _tag=data.tag||((payload&&payload.type&&payload.id!=null)?('vt_'+payload.type+'_'+payload.id+'_'+(payload.stage||'')):('vt_'+Date.now()+'_'+Math.random().toString(36).slice(2)));
+  // V53: tag PER ENTITY (vt_<type>_<id>) — stages of the same entity (30-min-before, time-to-go) SHARE it so the
+  // later stage replaces the earlier; renotify:true still re-alerts. Different entities never share a tag.
+  const _tag=data.tag||((payload&&payload.type&&payload.id!=null)?('vt_'+payload.type+'_'+payload.id):('vt_'+Date.now()+'_'+Math.random().toString(36).slice(2)));
   const opts={
     body:data.body||'',
     icon:'./icon.svg',badge:'./icon.svg',
@@ -214,9 +216,15 @@ self.addEventListener('push', e => {
       try{await _swLogPersist('log','[sw] push title='+data.title+' type='+((payload&&payload.type)||'-')+' swallow='+swallow);}catch(_){}
       try{if(payload&&payload.type&&payload.id!=null)await _swIdbPut({key:'meta:lastPushArrival',payload,at:Date.now()});}catch(_){}
       try{if(payload&&payload.test){const cs=await self.clients.matchAll({type:'window',includeUncontrolled:true});cs.forEach(c=>{try{c.postMessage({type:'VT_TEST_PUSH',at:Date.now(),nj:payload.nj||null});}catch(_){}});}}catch(_){}
+      // V53 dedup: tell any visible client this event was shown as a system push, so it does NOT also surface an
+      // in-app card for the same event id (eventId = the client ledger id, carried in the push payload).
+      try{if(payload&&payload.eventId){const cs=await self.clients.matchAll({type:'window',includeUncontrolled:true});cs.forEach(c=>{try{c.postMessage({type:'VT_NOTIF_SHOWN',id:payload.eventId});}catch(_){}});}}catch(_){}
       try{if(!swallow&&self.WkInbox&&self.WkInbox.add){const cat=(payload&&payload.type==='workout')?'אימון':(payload&&payload.type==='task')?'משימה':((payload&&payload.type)||'אחר');const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,test:/בדיקה/.test(data.body||'')});}}catch(_){}
     })();
     if(!swallow){ try{await self.registration.showNotification(data.title,opts);}catch(_){} }   // the guaranteed pop
+    // V53 (F): set the app badge from the SW on each shown push (count of currently-shown system notifications);
+    // the client clears it on open.
+    try{if(!swallow&&self.navigator&&self.navigator.setAppBadge){const ns=await self.registration.getNotifications();self.navigator.setAppBadge(ns.length).catch(()=>{});}}catch(_){}
     try{await bg;}catch(_){}
   })());
 });
