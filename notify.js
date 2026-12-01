@@ -113,7 +113,7 @@
       var cat = ev.type === 'workout' ? 'אימון' : ev.type === 'routine' ? 'שגרה' : 'משימה';
       // id matches the SW inbox-write format (type_id_stage) so a push and the in-app record dedup to ONE center item
       var cid = (ev.type || 'nf') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.stage || '');
-      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: strip(ev.title || ''), body: strip(ev.body || ''), deepLink: ev.deepLink || null });
+      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: strip(ev.title || ''), body: strip(ev.body || ''), deepLink: ev.deepLink || null, eventId: ev.id });   // G2: link to the ledger row for the status line
     } catch (_) { }
   }
 
