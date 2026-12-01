@@ -2913,34 +2913,51 @@ window.nfWorkoutCancel=nfWorkoutCancel;
 // relaxed view filters in getRoutineInstances / RSchedule.inHomeWindow). Here it becomes actionable: a decision sheet
 // (reusing Notify slot 3) offering התחל עכשיו (before 22:00) / הזז (the existing openPostpone picker) / דלג השבוע.
 // Scanned at next app open and every scheduler tick while visible; once per instance per day (ledger dedup by id+day).
-function nfMissedSkip(routineId,dateStr){ try{const r=routines.find(x=>String(x.id)===String(routineId)); if(r){ if(!r.skippedDates)r.skippedDates=[]; if(!r.skippedDates.includes(dateStr))r.skippedDates.push(dateStr); saveRoutines(); render(); toast('דולג השבוע'); } }catch(_){} }
-function nfMissedSheet(kind,routineId,dateStr,text){
-  if(!(window.Notify&&Notify.enabled()))return;
-  const hr=new Date().getHours(), beforeCutoff=hr<22;
-  const isWk=kind==='workout';
-  const title=(isWk?'המאמן · ':'אלפרד · ')+'הוחמץ';
-  const fact=window.Notify.strip((text||(isWk?'אימון':'משימה'))+(dateStr&&!isNaN(new Date(dateStr))?', היה ב-'+new Date(dateStr).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}):''));
-  const actions=[];
-  if(beforeCutoff)actions.push({label:'התחל עכשיו',primary:true,navigate:true,action:()=>{try{ if(isWk&&window.WorkoutLive)WorkoutLive.start({routineId:routineId,dateStr:dateStr}); else openPostpone(kind==='task'?'task':'routine',kind==='task'?routineId:routineId,dateStr); }catch(_){}}});
-  actions.push({label:'הזז',action:()=>{try{ openPostpone(kind==='task'?'task':'routine',routineId,dateStr); }catch(_){}}});
-  actions.push({label:'דלג השבוע',action:()=>{ if(kind==='task'){try{const t=tasks.find(x=>String(x.id)===String(routineId));if(t){t.skipped=true;save();render();}}catch(_){}} else nfMissedSkip(routineId,dateStr); }});
-  // 21:00 escalation -> level 3 (shows as a warn banner on Home too); otherwise a decision sheet
-  const atNight=hr>=21;
-  try{ Notify.fire(isWk?'rescue':'r_miss',{ type:isWk?'workout':(kind==='task'?'task':'routine'), trigger:'warn', decision:!atNight, level:atNight?3:2, entity:{id:(kind==='task'?'t':'r')+'_'+routineId+'_'+dateStr, label:text||''}, time:_ymd(new Date())+':missed', title:title, body:fact, actions:actions, deepLink:isWk?'workout':null }); }catch(_){}
+// ── A: MISSED = notification separate from decision. The banner/sheet ONLY INFORMS; the single "טפל באימון" button
+// opens the EXISTING postpone interface (openPostpone -> confirmPostpone/moveRoutineInstance), the one path proven to
+// resolve the instance. No inline skip/move/start. ✕ dismisses. A3 cause (one line): the old sheet's inline "דלג/הזז"
+// ran a SEPARATE path from the postpone interface and did not reliably clear the instance the scan reads, so it kept
+// reappearing; routing the one button to openPostpone removes the second path. ──
+function _nfRelDay(ts){ var d=new Date(ts),t=new Date();t.setHours(0,0,0,0);var dd=new Date(d);dd.setHours(0,0,0,0);var n=Math.round((t-dd)/86400000);
+  if(n<=0)return 'היום'; if(n===1)return 'אתמול'; var nm=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳']; return 'יום '+nm[d.getDay()]+' '+d.getDate()+'.'+(d.getMonth()+1); }
+function _nfWorkoutDesc(o){ try{ var r=routines.find(function(x){return String(x.id)===String(o.routineId);});
+  var name=o.text||(r&&(r.name||r.text))||(o.kind==='task'?'משימה':'אימון'); var dur=o.duration||(r&&r.duration)||null; return {name:name,dur:dur}; }catch(_){return {name:'אימון',dur:null};} }
+function nfMissedResolveSkip(routineId,dateStr){ try{ var r=routines.find(function(x){return String(x.id)===String(routineId);}); if(!r)return;
+  if(!r.skippedDates)r.skippedDates=[]; if(r.skippedDates.indexOf(dateStr)<0)r.skippedDates.push(dateStr);
+  try{var log=JSON.parse(localStorage.getItem('vt_missed_skiplog')||'[]');log.push({routineId:String(routineId),dateStr:dateStr,at:Date.now()});localStorage.setItem('vt_missed_skiplog',JSON.stringify(log.slice(-200)));}catch(_){}   // history: not deleted, not silent
+  saveRoutines(); render(); }catch(_){} }
+// ONE banner/sheet for all recent misses (A4): count + most-recent identified; the button opens postpone for the most
+// recent; after it resolves, the next scan surfaces the next. Same S8 text the push + center use.
+function nfMissedSheet(items){
+  if(!(window.Notify&&Notify.enabled())||!items.length)return;
+  var top=items[0], isWk=top.kind==='workout', rel=_nfRelDay(top.datetime), desc=_nfWorkoutDesc(top);
+  var hm=new Date(top.datetime).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
+  var title=(isWk?'המאמן · ':'אלפרד · ')+(items.length>1?(items.length+' אימונים הוחמצו'):('הוחמץ '+rel));
+  var body=Notify.strip(desc.name+(desc.dur?' · '+desc.dur+' דק׳':'')+', היה '+rel+' ב-'+hm);
+  var hrNight=new Date().getHours()>=21;   // A6: re-show only at the 21:00 trigger + next-day first open (ledger dedups per day)
+  // informs only -> a BANNER (slot 1: has ✕ + one action + auto-hide), never a 3-answer decision sheet
+  try{ Notify.fire(isWk?'rescue':'r_miss',{ type:isWk?'workout':(top.kind==='task'?'task':'routine'), trigger:'warn', decision:false, level:hrNight?3:2, entity:{id:'missed_'+top.routineId+'_'+top.dateStr}, time:_ymd(new Date())+':missed', title:title, body:body, deepLink:null,
+    actions:[{label:'טפל באימון',primary:true,deep:false,action:function(){ try{ openPostpone(top.kind==='task'?'task':'routine',top.routineId,top.dateStr); }catch(_){} }}] }); }catch(_){}
+}
+// A5: backlog (>2 days) never pops individually — one line + "סמן כדולגו" that skips them with a history record.
+function nfMissedBacklog(items){
+  if(!(window.Notify&&Notify.enabled())||!items.length)return;
+  try{ Notify.fire('r_miss',{ type:'workout', trigger:'warn', level:1, entity:{id:'missed_backlog'}, time:_ymd(new Date())+':backlog', title:'אלפרד · אימונים ישנים', body:'יש '+items.length+' אימונים ישנים שלא בוצעו.', deepLink:null,
+    actions:[{label:'סמן כדולגו',primary:true,deep:false,action:function(){ items.forEach(function(o){ if(o.kind==='task'){var t=tasks.find(function(x){return String(x.id)===String(o.routineId);});if(t)t.skipped=true;}else nfMissedResolveSkip(o.routineId,o.dateStr); }); try{save();}catch(_){} try{toast(items.length+' סומנו כדולגו');}catch(_){} }}] }); }catch(_){}
 }
 function nfMissedScan(){
   if(!(window.Notify&&Notify.enabled())||document.hidden)return;
-  if(!nfMomentEnabled('missed'))return;   // fix5: Settings toggle for the missed/rescue flow
-  const now=Date.now();
-  try{ getRoutineInstances().forEach(inst=>{
-    if(inst.completed)return;
-    if(!isMissedInstance(inst.datetime,inst.duration,inst.completed,now))return;
-    const end=+new Date(inst.datetime)+((inst.duration||60)*60000);
-    if(now-end<30*60000)return;                       // trigger at start+30 (end-based), per spec
-    const r=routines.find(x=>String(x.id)===String(inst.routineId));
-    nfMissedSheet(r&&r.kind==='workout'?'workout':'routine', inst.routineId, inst.dateStr, inst.text);
-  }); }catch(_){}
-  try{ (tasks||[]).forEach(t=>{ if(t.completed||t.skipped||!t.datetime)return; const end=+new Date(t.datetime); if(now-end<30*60000||now-end>MISSED_KEEP_MS)return; nfMissedSheet('task', t.id, t.datetime, t.text); }); }catch(_){}
+  if(!nfMomentEnabled('missed'))return;
+  var now=Date.now(), recent=[], backlog=[];
+  function add(o,end){ if(now-end<=2*86400000)recent.push(o); else backlog.push(o); }
+  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed)return; var end=+new Date(inst.datetime)+((inst.duration||60)*60000);
+    if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return; var r=routines.find(function(x){return String(x.id)===String(inst.routineId);});
+    add({kind:(r&&r.kind==='workout')?'workout':'routine',routineId:inst.routineId,dateStr:inst.dateStr,text:inst.text,datetime:+new Date(inst.datetime),duration:inst.duration},end); }); }catch(_){}
+  try{ (tasks||[]).forEach(function(t){ if(t.completed||t.skipped||!t.datetime)return; var end=+new Date(t.datetime); if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return;
+    add({kind:'task',routineId:t.id,dateStr:t.datetime,text:t.text,datetime:+new Date(t.datetime)},end); }); }catch(_){}
+  recent.sort(function(a,b){return b.datetime-a.datetime;});
+  if(recent.length)nfMissedSheet(recent);     // A4: ONE sheet for all recent
+  if(backlog.length)nfMissedBacklog(backlog); // A5: one backlog line
 }
 window.nfMissedScan=nfMissedScan;
 // ── R2: on-device self-test. Each example runs the REAL pipeline: client -> worker /send-now -> lock-screen push ->
