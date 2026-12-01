@@ -144,7 +144,7 @@
       var add = function (type, ms) { if (ms > now && ms <= WIN) out.push({ type: type, fireAt: ms, instance: { routineId: String(x.r.id), dt: x.i.dt }, muscle: muscle }); };
       add('eveningBefore', at(W.addDaysYmd(x.ymd, -1), ev.h, ev.m));
       add('morning', at(x.ymd, mo.h, mo.m));
-      add('warmup', x.ms - 45 * 60000);
+      add('warmup', x.ms - ((o.notif && o.notif.warmup != null ? o.notif.warmup : 45)) * 60000);   // fix5/decision2: configurable warmup minutes (default 45)
       if (!started) { add('unlock', x.ms); add('rescue', x.ms + 60 * 60000); }
     });
     // Friday teaser (summary) at 18:00, once in the window
@@ -170,10 +170,11 @@
     out.sort(function (a, b) { return a.fireAt - b.fireAt; });
     return capPerDay(out, tz);
   }
-  // Cap 3/day priority (lower = kept). rescue ranks BELOW unlock, post-workout and morning (it only exists if NOT started,
-  // and must never crowd out the act-now or the end-of-day summary). warm-up and next-day eveningBefore are the cut list.
-  // postWorkout (J4, 21:00) is mutually exclusive with rescue in practice (done XOR not-started) but ranked here for back-to-back days.
-  var PRI = { unlock: 0, postWorkout: 1, morning: 2, rescue: 3, eveningBefore: 4, warmup: 5, fridayTeaser: 6, weeklyReview: 7, backup: 8 };
+  // Cap 3/day priority (lower = kept). fix1/spec: moments 1-4 (eveningBefore / morning / warmup=half-hour / unlock=time-to-go)
+  // are MANDATORY, so the three pre-workout lock pushes on the workout day — morning, warmup, unlock — MUST survive the cap.
+  // rescue now ranks below them (moment 11 is ALSO delivered in-app by the missed-flow decision sheet, so losing its lock
+  // push on a 4-push day is covered). postWorkout (J4, 21:00) is mutually exclusive with rescue in practice (done XOR not-started).
+  var PRI = { unlock: 0, morning: 2, warmup: 3, postWorkout: 4, rescue: 5, eveningBefore: 6, fridayTeaser: 7, weeklyReview: 8, backup: 9 };
   function capPerDay(list, tz) {
     var byDay = {};
     list.forEach(function (n) { var k = W.ymdIn(new Date(n.fireAt), tz); (byDay[k] = byDay[k] || []).push(n); });

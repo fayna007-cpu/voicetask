@@ -291,8 +291,10 @@ body{
 .siri-retry-btn:active{background:var(--border);transform:rotate(180deg) scale(.93)}
 
 /* Transcript confirm sheet */
-.siri-confirm{position:absolute;bottom:0;left:0;right:0;background:var(--surface);border-radius:24px 24px 0 0;border-top:1px solid var(--border2);padding:20px 20px calc(24px + var(--sab));transform:translateY(100%);transition:transform .36s cubic-bezier(.34,1.56,.64,1);display:flex;flex-direction:column;gap:12px}
-.siri-confirm.on{transform:translateY(0)}
+.siri-confirm{position:absolute;bottom:0;left:0;right:0;background:var(--surface);border-radius:24px 24px 0 0;border-top:1px solid var(--border2);padding:20px 20px calc(24px + var(--sab));transform:translateY(calc(100% + var(--nav-h)));transition:transform .36s cubic-bezier(.34,1.56,.64,1);display:flex;flex-direction:column;gap:12px;visibility:hidden}
+/* fix8: when closed, rest the bar fully BELOW the nav (not just its own height) + visibility:hidden, so no dark rounded
+   sliver with its chevron peeks above/under the bottom nav. Open state (.on) is unchanged. */
+.siri-confirm.on{transform:translateY(0);visibility:visible}
 .siri-confirm-edit{background:var(--surface2);border:1px solid var(--border2);border-radius:14px;padding:12px 14px;font-size:15px;line-height:1.5;color:var(--text);resize:none;width:100%;font-family:inherit;direction:rtl;outline:none;min-height:70px;-webkit-user-select:text;user-select:text}
 .siri-confirm-edit::placeholder{color:var(--muted)}
 .siri-confirm-edit:focus{border-color:var(--accent)}

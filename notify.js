@@ -352,6 +352,14 @@
     try { if (hr === 8 && root.WorkoutLive) { var y = ymd(now - 86400000); var ss = (root.WorkoutLive.recentSessions ? WorkoutLive.recentSessions() : []); var didY = ss && ss.some(function (s) { return (s.dateStr || s.date || '').slice(0, 10) === y; }); if (didY) fire('morning_after', { type: 'workout', entity: { id: 'ma', label: 'אימון' }, time: tod + 'ma', channels: ['lock', 'home'], homeCard: true, level: 1, voice: 'coach', title: 'המאמן · סיכום אתמול', body: 'אימון טוב אתמול. היום מנוחה או קל.' }); } } catch (_) { }
   }
 
-  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, enabled: enabled, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, _IC: IC };
+  // ── THE single S8 formatter (R1): every push/banner/sheet/card/center title+body is built here.
+  //    title = voice prefix + moment label; body = ONE fact; emoji stripped; S8 limits (title<=40, body<=90).
+  //    voice: 'coach' -> "המאמן · ...", else "אלפרד · ...". label = the moment headline, fact = the single data fact.
+  function s8(voice, label, fact) {
+    var pre = (voice === 'coach') ? 'המאמן' : 'אלפרד';
+    return { title: strip(pre + ' · ' + (label || '')).slice(0, 40), body: strip(fact || '').slice(0, 90) };
+  }
+
+  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, enabled: enabled, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, s8: s8, strip: strip, _IC: IC };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
 })(typeof self !== 'undefined' ? self : this);

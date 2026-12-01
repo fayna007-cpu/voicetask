@@ -504,6 +504,18 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
         </div>
         <div class="settings-row-arrow">›</div>
       </div>
+      <!-- fix5: warmup minutes — the one configurable value that was hardcoded (wk-brief). Writes the workout notif store. -->
+      <div class="settings-row" style="cursor:default"><div class="settings-row-ico yellow">🔥</div><div class="settings-row-body"><div class="settings-row-title">חימום לפני אימון</div><div class="settings-row-sub">כמה דקות לפני האימון מגיעה תזכורת החימום</div></div><input type="number" min="0" max="180" class="settings-select" style="width:72px;background-image:none" onchange="nfSetWarmup(this.value)" id="ns-wk-warmup"></div>
+      <!-- R2: on-device self-test — each button runs the REAL pipeline (client -> worker /send-now -> lock-screen push ->
+           SW writes center item + ledger; in-app banner/sheet shows if the app is open). No mock. Reuses settings-row style. -->
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">שלח לי דוגמה — בדיקת צינור חי</div><div class="settings-row-sub">כל כפתור שולח פוש אמיתי דרך השרת ורושם כרטיס במרכז ההתראות</div></div></div>
+      <div class="settings-row" onclick="nfSendExample('workout_morning')"><div class="settings-row-ico yellow">🏋️</div><div class="settings-row-body"><div class="settings-row-title">אימון — ערב/בוקר לפני</div></div><div class="settings-row-arrow">›</div></div>
+      <div class="settings-row" onclick="nfSendExample('time_to_go')"><div class="settings-row-ico yellow">⏱️</div><div class="settings-row-body"><div class="settings-row-title">אימון — הגיע הזמן</div></div><div class="settings-row-arrow">›</div></div>
+      <div class="settings-row" onclick="nfSendExample('missed')"><div class="settings-row-ico" style="background:oklch(0.65 0.18 40 / 0.2);color:#E58A6B">⚠️</div><div class="settings-row-body"><div class="settings-row-title">אימון שהוחמץ — עם סידור מחדש</div></div><div class="settings-row-arrow">›</div></div>
+      <div class="settings-row" onclick="nfSendExample('task')"><div class="settings-row-ico purple">📌</div><div class="settings-row-body"><div class="settings-row-title">משימה — זה הזמן</div></div><div class="settings-row-arrow">›</div></div>
+      <div class="settings-row" onclick="nfSendExample('routine_miss')"><div class="settings-row-ico purple">🔁</div><div class="settings-row-body"><div class="settings-row-title">שגרה שהוחמצה</div></div><div class="settings-row-arrow">›</div></div>
+      <div class="settings-row" onclick="nfSendExample('rest_end')"><div class="settings-row-ico yellow">🔔</div><div class="settings-row-body"><div class="settings-row-title">סיום מנוחה</div></div><div class="settings-row-arrow">›</div></div>
+      <div class="settings-row" onclick="nfSendAll()"><div class="settings-row-ico" style="background:oklch(0.55 0.18 145 / 0.2);color:oklch(0.72 0.2 145)">▶️</div><div class="settings-row-body"><div class="settings-row-title">בדיקת כל הצינור</div><div class="settings-row-sub">מפעיל את כל הדוגמאות ברצף, 20 שניות בין כל אחת</div></div><div class="settings-row-arrow">›</div></div>
       <div class="settings-row" style="cursor:default">
         <div class="settings-row-body">
           <div class="settings-row-title">מערכת התראות חדשה (v2)</div>
@@ -2185,7 +2197,8 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();}catch(_){}}});}}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
+  setTimeout(()=>{try{nfMissedScan();}catch(_){}},6500);}   // fix4: scan missed on open (never-deleted instances get the decision sheet)
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
   if(!gAuth)return;
@@ -2367,6 +2380,7 @@ function loadNotifSettings(){
   // Sync values to DOM elements (if settings sheet already rendered)
   const pairs=[['ns-tasks-reminderMins','tasks','reminderMins','value'],['ns-tasks-morningTime','tasks','morningTime','value'],['ns-tasks-overdueAlert','tasks','overdueAlert','checked'],['ns-tasks-followupEnabled','tasks','followupEnabled','checked'],['ns-tasks-followupMins','tasks','followupMins','value'],['ns-routines-reminderMins','routines','reminderMins','value'],['ns-routines-morningTime','routines','morningTime','value'],['ns-routines-followupEnabled','routines','followupEnabled','checked'],['ns-routines-followupMins','routines','followupMins','value'],['ns-bills-payDayTime','bills','payDayTime','value'],['ns-bills-earlyReminderDays','bills','earlyReminderDays','value'],['ns-bills-overdueAlert','bills','overdueAlert','checked'],['ns-bills-monthlyBudget','bills','monthlyBudget','value'],['ns-bills-gmailScan','bills','gmailScan','checked'],['ns-alfred-morningBrief','alfred','morningBrief','checked'],['ns-alfred-morningBriefTime','alfred','morningBriefTime','value'],['ns-productivity-eveningTime','productivity','eveningTime','value'],['ns-productivity-weeklyReview','productivity','weeklyReview','checked']];
   pairs.forEach(([id,section,key,prop])=>{const el=document.getElementById(id);if(!el)return;if(prop==='checked')el.checked=!!notifSettings[section][key];else el.value=notifSettings[section][key];});
+  try{const w=document.getElementById('ns-wk-warmup');if(w&&window.WorkoutHome&&WorkoutHome.readNotif)w.value=WorkoutHome.readNotif().warmup;}catch(_){}   // fix5: reflect the configurable warmup minutes
 }
 function saveNotifSettings(){
   const g=id=>document.getElementById(id);
@@ -2481,7 +2495,10 @@ function buildSmartPushBatch(windowMs){
     const dayS=new Date(base);dayS.setHours(0,0,0,0);const dayE=new Date(base);dayE.setHours(23,59,59,999);
     const tc=tasks.filter(t=>!t.completed&&t.datetime&&new Date(t.datetime)>=dayS&&new Date(t.datetime)<=dayE).length;
     let rc=0;routines.filter(r=>r.enabled).forEach(r=>{[0,1].forEach(wo=>{(generateWeekSlots(r,wo)||[]).forEach(iso=>{const sd=new Date(iso);if(sd>=dayS&&sd<=dayE)rc++;});});});
-    queue('morning_'+ds,'☀️ סיכום בוקר'+(off===0?' — היום':' — מחר'),tc+rc>0?`${tc} משימות · ${rc} שגרות`:'אין פריטים מתוכננים',fire);
+    // R1: no payload here (no nfEnrich chokepoint) -> build S8 at source (no emoji, "אלפרד · …")
+    const _mb=tc+rc>0?`${tc} משימות, ${rc} שגרות`:'אין פריטים מתוכננים';
+    const _ms=window.Notify&&Notify.s8?Notify.s8('assistant',off===0?'סיכום הבוקר':'מחר',_mb):{title:'אלפרד · סיכום הבוקר',body:_mb};
+    queue('morning_'+ds,_ms.title,_ms.body,fire);
   });
   // Task reminders — per-task override OR global setting
   const followupMins=s.tasks.followupMins||20;
@@ -2713,11 +2730,12 @@ async function fetchCalendarNotifs(){
       if(!ev.start?.dateTime)return;// skip all-day
       const start=new Date(ev.start.dateTime);if(start<now)return;
       const name=ev.summary||'אירוע';
-      const ctx=notifCtx(name);
-      const timeLbl=start.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
+      const timeLbl=start.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
       const morningFire=new Date(start);morningFire.setHours(mh,mm,0,0);
-      if(morningFire>now)notifs.push({id:'gcal_m_'+ev.id,title:'🗓️ '+name,body:`היום בשעה ${timeLbl} — ${ctx.morning}`,fireAt:morningFire.toISOString(),_cal:true});
-      if(reminderMins>0){const pre=new Date(start-reminderMins*60e3);if(pre>now)notifs.push({id:'gcal_p_'+ev.id,title:'⚡ '+name,body:ctx.pre(reminderMins),fireAt:pre.toISOString(),_cal:true});}
+      // R1: gcal pushes carry no payload (no nfEnrich chokepoint), so build S8 text here directly — no notifCtx, no emoji, no "היום בשעה …"
+      const s8=(label,fact)=>window.Notify&&Notify.s8?Notify.s8('assistant',label,fact):{title:'אלפרד · '+label,body:fact};
+      if(morningFire>now){const f=s8('ביומן היום',name+', '+timeLbl);notifs.push({id:'gcal_m_'+ev.id,title:f.title,body:f.body,fireAt:morningFire.toISOString(),_cal:true});}
+      if(reminderMins>0){const pre=new Date(start-reminderMins*60e3);if(pre>now){const f=s8('עוד מעט',name+', '+timeLbl);notifs.push({id:'gcal_p_'+ev.id,title:f.title,body:f.body,fireAt:pre.toISOString(),_cal:true});}}
     });
     return notifs;
   }catch(e){console.warn('fetchCalendarNotifs:',e);return[];}
@@ -2877,6 +2895,100 @@ function nfWorkoutCancel(routineId,dateStr,reschedule){
   try{ if(window.Notify&&Notify.enabled()&&typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs(); }catch(_){}
 }
 window.nfWorkoutCancel=nfWorkoutCancel;
+// ── fix4: the missed ("הוחמץ") flow. A planned workout/routine/task that passed unstarted is NEVER deleted (see the
+// relaxed view filters in getRoutineInstances / RSchedule.inHomeWindow). Here it becomes actionable: a decision sheet
+// (reusing Notify slot 3) offering התחל עכשיו (before 22:00) / הזז (the existing openPostpone picker) / דלג השבוע.
+// Scanned at next app open and every scheduler tick while visible; once per instance per day (ledger dedup by id+day).
+function nfMissedSkip(routineId,dateStr){ try{const r=routines.find(x=>String(x.id)===String(routineId)); if(r){ if(!r.skippedDates)r.skippedDates=[]; if(!r.skippedDates.includes(dateStr))r.skippedDates.push(dateStr); saveRoutines(); render(); toast('דולג השבוע'); } }catch(_){} }
+function nfMissedSheet(kind,routineId,dateStr,text){
+  if(!(window.Notify&&Notify.enabled()))return;
+  const hr=new Date().getHours(), beforeCutoff=hr<22;
+  const isWk=kind==='workout';
+  const title=(isWk?'המאמן · ':'אלפרד · ')+'הוחמץ';
+  const fact=window.Notify.strip((text||(isWk?'אימון':'משימה'))+(dateStr&&!isNaN(new Date(dateStr))?', היה ב-'+new Date(dateStr).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}):''));
+  const actions=[];
+  if(beforeCutoff)actions.push({label:'התחל עכשיו',primary:true,navigate:true,action:()=>{try{ if(isWk&&window.WorkoutLive)WorkoutLive.start({routineId:routineId,dateStr:dateStr}); else openPostpone(kind==='task'?'task':'routine',kind==='task'?routineId:routineId,dateStr); }catch(_){}}});
+  actions.push({label:'הזז',action:()=>{try{ openPostpone(kind==='task'?'task':'routine',routineId,dateStr); }catch(_){}}});
+  actions.push({label:'דלג השבוע',action:()=>{ if(kind==='task'){try{const t=tasks.find(x=>String(x.id)===String(routineId));if(t){t.skipped=true;save();render();}}catch(_){}} else nfMissedSkip(routineId,dateStr); }});
+  // 21:00 escalation -> level 3 (shows as a warn banner on Home too); otherwise a decision sheet
+  const atNight=hr>=21;
+  try{ Notify.fire(isWk?'rescue':'r_miss',{ type:isWk?'workout':(kind==='task'?'task':'routine'), trigger:'warn', decision:!atNight, level:atNight?3:2, entity:{id:(kind==='task'?'t':'r')+'_'+routineId+'_'+dateStr, label:text||''}, time:_ymd(new Date())+':missed', title:title, body:fact, actions:actions, deepLink:isWk?'workout':null }); }catch(_){}
+}
+function nfMissedScan(){
+  if(!(window.Notify&&Notify.enabled())||document.hidden)return;
+  const now=Date.now();
+  try{ getRoutineInstances().forEach(inst=>{
+    if(inst.completed)return;
+    if(!isMissedInstance(inst.datetime,inst.duration,inst.completed,now))return;
+    const end=+new Date(inst.datetime)+((inst.duration||60)*60000);
+    if(now-end<30*60000)return;                       // trigger at start+30 (end-based), per spec
+    const r=routines.find(x=>String(x.id)===String(inst.routineId));
+    nfMissedSheet(r&&r.kind==='workout'?'workout':'routine', inst.routineId, inst.dateStr, inst.text);
+  }); }catch(_){}
+  try{ (tasks||[]).forEach(t=>{ if(t.completed||t.skipped||!t.datetime)return; const end=+new Date(t.datetime); if(now-end<30*60000||now-end>MISSED_KEEP_MS)return; nfMissedSheet('task', t.id, t.datetime, t.text); }); }catch(_){}
+}
+window.nfMissedScan=nfMissedScan;
+// ── R2: on-device self-test. Each example runs the REAL pipeline: client -> worker /send-now -> lock-screen push ->
+// SW shows it + writes the center item (correct category) + the ledger row; if the app is open, the in-app banner/sheet
+// also shows (deduped by eventId). No local mock. "בדיקת כל הצינור" fires the sequence 20s apart.
+function _nfPushNow(type,stage,title,body,ri,act,eventId,moment){
+  try{ const userId=(typeof getPushUserId==='function')?getPushUserId():'anon';
+    const payload={type:type,id:'__demo__',stage:stage,category:type,moment:moment||'',eventId:eventId||('demo_'+Date.now())};
+    const b={userId:userId,title:title,body:body,payload:payload,requireInteraction:!!ri,tag:'vt_demo_'+type+'_'+stage};
+    if(act)b.actions=[{action:'done',title:'בוצע'},{action:'snooze',title:'דחה'}];
+    if(window.pushFetch)pushFetch('/send-now',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json&&r.json()).catch(()=>{});
+  }catch(_){}
+}
+function nfSendExample(moment){
+  if(!window.Notify||!Notify.s8){try{toast('מערכת ההתראות לא נטענה');}catch(_){}return;}
+  if(moment==='missed'){
+    try{ if(!document.hidden)nfMissedSheet('workout','__demo__',new Date(Date.now()-90*60000).toISOString(),'אימון דוגמה'); }catch(_){}
+    const mf=Notify.s8('coach','הוחמץ','אימון דוגמה, היה לפני שעה');
+    _nfPushNow('workout','rescue',mf.title,mf.body,true,false,'demo_missed_'+Date.now(),'rescue');
+    try{toast('נשלח — אימון שהוחמץ (עם סידור מחדש)');}catch(_){}return;
+  }
+  const map={
+    workout_morning:{voice:'coach',type:'workout',stage:'morning',inm:'workout_morning',label:'אימון היום',fact:'אימון ערב, 19:00',level:2},
+    time_to_go:{voice:'coach',type:'workout',stage:'unlock',inm:'time_to_go',label:'הגיע הזמן',fact:'אימון ערב, 19:00',level:3},
+    task:{voice:'assistant',type:'task',stage:'primary',inm:'r_at_time',label:'זה הזמן',fact:'עריכת וידאו, 09:00',level:3,act:true},
+    routine_miss:{voice:'assistant',type:'routine',stage:'overdue',inm:'r_miss',label:'פספסת',fact:'מדיטציה, היה ב-08:00',level:2,warn:true},
+    rest_end:{voice:'coach',type:'workout',stage:'restEnd',inm:'rest_end',label:'הסט הבא מוכן',fact:'משיכה בכבל, 62.5 ק״ג × 9',level:1}
+  };
+  const m=map[moment]; if(!m)return;
+  const f=Notify.s8(m.voice,m.label,m.fact), eventId='demo_'+moment+'_'+Date.now();
+  _nfPushNow(m.type,m.stage,f.title,f.body,(m.level>=3||!!m.warn),!!m.act,eventId,moment);
+  try{ if(!document.hidden)Notify.fire(m.inm,{type:m.type,voice:m.voice,level:m.level,trigger:m.warn?'warn':undefined,entity:{id:'__demo__',label:m.label},time:'demo'+Date.now(),title:f.title,body:f.body,deepLink:m.type==='workout'?'workout':null}); }catch(_){}
+  try{toast('נשלח — '+m.label);}catch(_){}
+}
+function nfSendAll(){
+  const seq=['workout_morning','time_to_go','missed','task','routine_miss','rest_end'];
+  try{toast('בדיקת כל הצינור — '+seq.length+' דוגמאות, 20ש׳ בין כל אחת');}catch(_){}
+  seq.forEach((mo,i)=>setTimeout(()=>{try{nfSendExample(mo);}catch(_){}},i*20000));
+}
+window.nfSendExample=nfSendExample;window.nfSendAll=nfSendAll;
+// fix5/decision2: ONE read accessor over BOTH settings stores (no storage migration). Workout moments read the workout
+// notif store (WorkoutHome.readNotif); task/routine moments read notifSettings. Settings UI keeps writing the existing stores.
+function nfPref(momentId){
+  try{
+    const wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():null;
+    const ns=(typeof notifSettings!=='undefined'&&notifSettings)?notifSettings:null;
+    const m={
+      evening_before:()=>({on:wk?wk.types.eveningBefore!==false:true,time:wk?wk.evening:'20:00'}),
+      workout_morning:()=>({on:wk?wk.types.morning!==false:true,time:wk?wk.morning:'09:00'}),
+      half_hour:()=>({on:wk?wk.types.warmup!==false:true,min:wk?wk.warmup:45}),
+      time_to_go:()=>({on:true}),
+      weekly_summary:()=>({on:wk?wk.types.weeklyReview!==false:true,time:wk?wk.review:'20:00'}),
+      summary_now:()=>({on:wk?wk.types.postWorkout!==false:true,time:wk?wk.post:'21:00'}),
+      r_morning_summary:()=>({on:true,time:ns?ns.tasks.morningTime:'08:00'}),
+      r_before_time:()=>({on:true,min:ns?ns.routines.reminderMins:30}),
+      r_day_summary:()=>({on:ns?ns.productivity.weeklyReview!==false:true,time:ns?ns.productivity.eveningTime:'21:00'})
+    };
+    return m[momentId]?m[momentId]():{on:true};
+  }catch(_){return {on:true};}
+}
+function nfSetWarmup(v){ try{ var n=+v; if(!(n>=0&&n<=180))return; if(window.WorkoutHome&&WorkoutHome.setNotif){WorkoutHome.setNotif(function(p){p.warmupMin=n;}); toast('חימום: '+n+' דק׳ לפני'); try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}} }catch(_){}}
+try{ if(window.Notify){ Notify.pref=nfPref; } }catch(_){}
+window.nfPref=nfPref; window.nfSetWarmup=nfSetWarmup;
 function onV2ToggleChange(on){
   notifV2SetEnabled(on);
   toast(on?'v2 מופעל — התראות יסוננו לפי סטטוס':'v2 כבוי — התנהגות רגילה');
@@ -3817,6 +3929,14 @@ function listRoutineInstances(r){
 }
 // A LIVE instance = stored and not skipped (a skipped one is hidden everywhere and never blocks a proposal).
 const liveRoutineInstances=r=>listRoutineInstances(r).filter(i=>!i.skipped);
+const MISSED_KEEP_MS=14*24*3600000;   // fix4: how far back an unresolved missed instance stays visible/actionable
+// fix4/Q(b): a routine/workout instance is "הוחמץ" (missed) when it is past its end, still stored, not done, not skipped.
+// Moved instances are spliced out of scheduledWeeks so they never reach here; completed/skipped are excluded upstream.
+function isMissedInstance(datetime,durationMin,completed,now){
+  now=now||Date.now(); if(completed)return false;
+  const end=+new Date(datetime)+((durationMin||60)*60000);
+  return end<now && (now-end)<=MISSED_KEEP_MS;
+}
 function getRoutineInstances(){
   const now=new Date();
   const cutoff=new Date(now.getTime()-24*3600000);
@@ -3826,7 +3946,10 @@ function getRoutineInstances(){
     const name=r.name||r.text||'';
     liveRoutineInstances(r).map(i=>i.dt).forEach(dt=>{
       const d=new Date(dt);
-      if(d<cutoff||d>future)return;
+      if(d>future)return;
+      // fix4/Q(b): past instances older than 24h used to vanish; keep an UNRESOLVED miss (not completed) up to 14 days
+      // so it can become "הוחמץ" and trigger the missed flow instead of silently disappearing.
+      if(d<cutoff&&!isMissedInstance(dt,+(r.duration||60),(r.completedDates||[]).includes(dt),now.getTime()))return;
       instances.push({id:`routine_${r.id}_${dt}`,routineId:r.id,isRoutine:true,
         text:name,category:r.category,datetime:dt,duration:+(r.duration||60),
         reminder:+(r.reminder||0),notes:r.notes||'',
@@ -5036,8 +5159,13 @@ function maybeShowGEReminder(){
     const diff=(now-new Date(last))/(1000*60*60*24);
     if(diff<28)return; // less than 28 days ago
   }
-  // Show reminder toast with action
   localStorage.setItem(key,now.toISOString());
+  // R1/ADD-ON3: route through the dispatcher so it respects S8 + quiet hours + cap + ledger + center item.
+  if(window.Notify&&Notify.enabled()){
+    try{ Notify.fire('r_before_time',{type:'task',voice:'assistant',level:2,trigger:undefined,entity:{id:'ge_update',label:'מנוע פיננסי'},time:'ge'+_ymd(now),title:Notify.s8('assistant','עדכון פיננסי','זמן לעדכן את המנוע הפיננסי.').title,body:'זמן לעדכן את המנוע הפיננסי.',actions:[{label:'עדכן',primary:true,navigate:true,action:function(){try{closeSideMenu();openGrowthEngine();geEditProfile();}catch(_){}}},{label:'אחר כך'}],deepLink:null}); }catch(_){}
+    return;
+  }
+  // kill switch OFF: the original toast with action
   setTimeout(()=>{
     const t=document.getElementById('toast');
     if(!t)return;
@@ -5171,15 +5299,32 @@ window.pushPostRetry=pushPostRetry;
 // V53: tag each scheduled push with the envelope fields the worker needs (moment/level/alfred/userSet/
 // priority/channelLock + eventId for SW dedup), derived from the notif's payload {type,stage}. User-set
 // task times bypass the cap+quiet; workout "time to go" + rescue carry the highest lock priority.
+// R1 single producer: moment label + one-fact map used by the S8 formatter (Notify.s8). Every batch push's
+// title/body is (re)built here, so no old producer text (notifCtx "תתכונן לאימון", "היום בשעה …") can reach the user.
+const NF_LABEL={evening_before:'מחר אימון',workout_morning:'אימון היום',half_hour:'בעוד חצי שעה',time_to_go:'הגיע הזמן',
+  rescue:'האימון לא התחיל',weekly_summary:'סיכום שבועי',morning_after:'סיכום אתמול',summary_now:'סיכום האימון',rest_end:'הסט הבא מוכן',
+  r_at_time:'זה הזמן',r_before_time:'עוד מעט',r_morning_summary:'סיכום הבוקר',r_miss:'פספסת',r_evening_before:'מחר',
+  r_now_card:'עכשיו',r_one_today:'המשימה של היום',r_day_summary:'סיכום היום',bill:'חשבון לתשלום'};
+function nfFact(n){   // ONE emoji-free data fact for the S8 body, read from the live item (never the old push string)
+  const strip=s=>window.Notify?Notify.strip(s||''):String(s||'');
+  const hm=iso=>{try{return new Date(iso).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});}catch(_){return '';}};
+  try{ const p=n.payload||{};
+    if(p.type==='task'){const t=(tasks||[]).find(x=>String(x.id)===String(p.id));if(t)return strip((t.text||'')+(t.datetime?', '+hm(t.datetime):''));}
+    if(p.type==='routine'||p.type==='workout'){const parts=String(p.id).split('__'),iso=parts.slice(1).join('__');const r=(routines||[]).find(x=>String(x.id)===String(parts[0]));const nm=r?(r.name||r.text||''):'';return strip(nm+(iso&&!isNaN(new Date(iso))?', '+hm(iso):''));}
+    if(p.type==='bill'){const b=(bills||[]).find(x=>String(x.id)===String(p.id));if(b)return strip((b.name||'')+(b.amount?' — ₪'+b.amount:''));}
+  }catch(_){}
+  return strip(n.body||n.title||'');
+}
 function nfEnrich(n){
-  try{ var p=n.payload||{}; if(!p.type)return n; var s=p.stage||''; n.channelLock=true; n.payload=Object.assign({},p,{eventId:n.id});
+  try{ var p=n.payload||{}; if(!p.type)return n; var s=p.stage||''; n.channelLock=true;
+    n.payload=Object.assign({},p,{eventId:n.id,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
     if(p.type==='workout'){ n.alfred=true;
       if(s==='restEnd'){n.moment='rest_end';n.level=1;}
       else if(/unlock|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;n.quietBypass=true;}
       else if(/rescue/.test(s)){n.moment='rescue';n.level=3;n.priority=3;}
       else if(/eve/.test(s)){n.moment='evening_before';n.level=2;n.priority=2;}
       else if(/morn/.test(s)){n.moment='workout_morning';n.level=2;}
-      else if(/half|pre|30/.test(s)){n.moment='half_hour';n.level=2;n.quietBypass=true;}
+      else if(/half|pre|warm|30/.test(s)){n.moment='half_hour';n.level=2;n.quietBypass=true;}   // 'warmup' (45-min prep) -> half_hour moment
       else if(/review|weekly/.test(s)){n.moment='weekly_summary';n.level=1;n.priority=1;}
       else {n.level=n.level||1;}
     } else if(p.type==='task'||p.type==='routine'){
@@ -5188,6 +5333,14 @@ function nfEnrich(n){
         if(/morn/.test(s)){n.moment='r_morning_summary';n.level=1;}
         else if(/overdue|followup/.test(s)){n.moment='r_miss';n.level=2;}
         else {n.moment='r_before_time';n.level=2;n.quietBypass=true;} }
+    } else if(p.type==='bill'){ n.alfred=true; n.moment=n.moment||'bill'; n.level=n.level||2; }
+    n.payload.moment=n.moment;
+    // S8 rewrite (THE single formatter). Workout-journey text from wk-copy is already "המאמן · …" -> keep (clamp+strip);
+    // everything else is rebuilt as "אלפרד · <label>" + one fact, so the old notifCtx strings never ship.
+    if(window.Notify&&Notify.s8&&n.moment){
+      var voice=(p.type==='workout')?'coach':'assistant', ttl=String(n.title||'');
+      if(/^(המאמן|אלפרד)\s*·/.test(ttl)){ n.title=Notify.strip(ttl).slice(0,40); n.body=Notify.strip(n.body||'').slice(0,90); }
+      else { var f=Notify.s8(voice,NF_LABEL[n.moment]||'',nfFact(n)); n.title=f.title; n.body=f.body; }
     }
   }catch(_){}
   return n;
@@ -8839,6 +8992,15 @@ async function executeTool(name,args){
           reminder:30,
           createdAt:new Date().toISOString()
         };
+        // fix1: a workout request (routine OR one-off) becomes a kind:'workout' routine bound to the active/last program,
+        // so EVERY workout origin flows through the SAME scheduling (WkBrief -> WorkoutHome.notifs -> buildSmartPushBatch ->
+        // nfEnrich -> moments). kind:'workout' also excludes it from the generic routine path (never the old "תתכונן לאימון").
+        // No program yet -> still kind:'workout' (the journey pushes don't need exercises); start opens the program picker.
+        if(/אימון|ריצה|ספורט|כושר|שחי|אופני|יוגה|פילאטיס|חדר כושר|ריצת|אירובי|משקולות|קרוספיט/.test((name+' '+schedule))){
+          r.kind='workout';
+          try{ r.programId=(window.WorkoutLive&&WorkoutLive.activeProgramId&&WorkoutLive.activeProgramId())||null; }catch(_){ r.programId=null; }
+          if(r.wkUnlockMin==null)r.wkUnlockMin=30;   // unlock = workout time - 30 min (e.g. 19:00 -> 18:30)
+        }
         routines.unshift(r);
         saveRoutines();
         // Generate slots for THIS week + next week so it shows even when

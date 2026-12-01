@@ -1451,7 +1451,7 @@
     if (briefCache && briefSig === sig && now - briefAt < 1500) return briefCache;
     try {
       var nc = readNotif();   // A14/B3/B4: the configurable times feed the schedule (not hard-coded in the brief)
-      briefCache = window.WkBrief ? window.WkBrief.compute({ enabled: enabled(), routines: allRoutines(), programs: load(KEY_P, null), sessions: sessions(), catalog: cat(), draft: dft ? Object.assign({}, dft.s, { test: dft.s.test }) : null, prefs: prefs(), instances: insts, tz: W.TZ, notif: { evening: nc.evening, morning: nc.morning, post: nc.post, review: nc.review, backup: nc.backup } }, now) : null;
+      briefCache = window.WkBrief ? window.WkBrief.compute({ enabled: enabled(), routines: allRoutines(), programs: load(KEY_P, null), sessions: sessions(), catalog: cat(), draft: dft ? Object.assign({}, dft.s, { test: dft.s.test }) : null, prefs: prefs(), instances: insts, tz: W.TZ, notif: { evening: nc.evening, morning: nc.morning, post: nc.post, review: nc.review, backup: nc.backup, warmup: nc.warmup } }, now) : null;
     } catch (_) { briefCache = null; }
     briefSig = sig; briefAt = now; return briefCache;
   }
@@ -1593,7 +1593,8 @@
     var T6 = ['eveningBefore', 'morning', 'warmup', 'unlock', 'rescue', 'postWorkout', 'fridayTeaser', 'weeklyReview', 'backup'], t = {};
     T6.forEach(function (k) { t[k] = types[k] !== false; });
     var hm = function (s, d) { return /^\d\d:\d\d$/.test(s) ? s : d; };
-    return { on: p.on !== false, evening: hm(p.evening, '20:00'), morning: hm(p.morning, '09:00'), post: hm(p.post, '21:00'), review: hm(p.review, '20:00'), backup: hm(p.backup, '10:00'), types: t, muteDay: p.muteDay || null };
+    var wu = +p.warmupMin; if (!(wu >= 0 && wu <= 180)) wu = 45;   // fix5/decision2: warmup minutes now configurable (default 45), read by wk-brief
+    return { on: p.on !== false, evening: hm(p.evening, '20:00'), morning: hm(p.morning, '09:00'), post: hm(p.post, '21:00'), review: hm(p.review, '20:00'), backup: hm(p.backup, '10:00'), warmup: wu, types: t, muteDay: p.muteDay || null };
   }
   function setNotif(fn) { W.updateJSON(localStorage, KEY_NOTIF, {}, function (p) { p = p && typeof p === 'object' ? p : {}; fn(p); return p; }); }
   // ── B1b: insight suggestions added to the brief — reversible (undo toast) + removable anytime; NEVER auto-applied to any target ──
@@ -1821,7 +1822,10 @@
     conflict: conflict, cancelWorkout: cancelWorkout, sameAsLast: sameAsLast, peek: peek, undoSet: undoSet, finishAsk: finishAsk, nextEx: nextEx,
     testOn: function () { return enabled() && prefs().testMode; }, setTestMode: function (v) { setPref('testMode', !!v); var s = $('wkSheet'); if (s && s.classList.contains('on') && window.Workout) window.Workout.open(); },
     showPR: showPR, hidePR: hidePR, registerInfo: registerInfo, state: function () { return state ? copy(state) : null; }, mode: function () { return isOpen() ? ui.mode : null; },
-    isResting: function () { return !!(state && state.rest && state.rest.endsAt && Date.now() < state.rest.endsAt); }, restSoundSet: restSoundSet };   // V53: read-only — banners L1-2 + decision sheet wait for rest during an active set
+    isResting: function () { return !!(state && state.rest && state.rest.endsAt && Date.now() < state.rest.endsAt); }, restSoundSet: restSoundSet,
+    // fix1: the active workout program id (or the last program used), so an assistant/one-off workout can be bound to a real
+    // program and flow through WkBrief. null = the user has no workout program yet.
+    activeProgramId: function () { try { var st = store(); return st.activeId || (st.programs[0] && st.programs[0].id) || null; } catch (_) { return null; } } };   // V53: read-only — banners L1-2 + decision sheet wait for rest during an active set
   // Settings: ONE row "מצב בדיקת אימון" in the existing settings sheet (existing settings-row + rtoggle components)
   function injectSettings() {
     if ($('wkTestRow') || !enabled()) return;
