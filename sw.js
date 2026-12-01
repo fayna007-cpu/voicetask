@@ -351,6 +351,11 @@ self.addEventListener('message', event => {
     if(event.data.requireInteraction||(event.data.body&&event.data.body.length>40))opts.requireInteraction=true;
     self.registration.showNotification(event.data.title,opts);
   }
+  // B1: the app showed this event in-app -> close the matching system notification by tag (and badge-refresh) so the user never sees both.
+  if(event.data&&event.data.type==='VT_INAPP_SHOWN'&&event.data.tag){
+    event.waitUntil((async()=>{ try{ const ns=await self.registration.getNotifications({tag:event.data.tag}); ns.forEach(n=>{try{n.close();}catch(_){}});
+      if(self.navigator&&self.navigator.setAppBadge){const all=await self.registration.getNotifications();if(all.length)self.navigator.setAppBadge(all.length).catch(()=>{});else self.navigator.clearAppBadge&&self.navigator.clearAppBadge().catch(()=>{});} }catch(_){} })());
+  }
 });
 
 self.addEventListener('fetch', e => {

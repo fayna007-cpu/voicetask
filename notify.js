@@ -76,7 +76,10 @@
     var id = ev.id || eid(ev); ev.id = id; ev.alfred = !ev.userSet; ev.level = ev.level || 1;
     ev.family = fam(ev);
     return ledger.get(id).then(function (prev) {
-      if (prev && (prev.state === 'shown' || prev.state === 'opened')) return false;  // idempotent: already delivered
+      // idempotent: already delivered. B2: on catch-up, don't re-show an event already 'sent'/'shown'/'opened' unless it is
+      // still actionable (a miss / a decision still awaiting the user).
+      var actionable = (ev.moment === 'rescue' || ev.moment === 'r_miss' || !!ev.decision);
+      if (prev && (prev.state === 'shown' || prev.state === 'opened' || (prev.state === 'sent' && !actionable))) return false;
       var base = { id: id, type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
       return ledger.put(Object.assign({ state: 'scheduled', scheduledAt: Date.now() }, prev || {}, base, { state: 'scheduled' })).then(function () {
         if (!ev.noCenter) recordCenter(ev);               // every event recorded once in the notification center
@@ -92,12 +95,18 @@
           // are enforced in the worker (passed in the schedule payload), never on the visible in-app path.
           var capped = ev.alfred && (ev.level === 2 ? capReached(list, 2, 'l2') : ev.level === 3 ? capReached(list, 3, 'l3') : false);
           if (capped) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true }, meta));
-          return surface(ev).then(function () { return ledger.mark(id, 'shown', meta); });
+          return surface(ev).then(function () { closeOutside(ev); return ledger.mark(id, 'shown', meta); });   // B1: in-app shown -> close the matching outside notification by tag
         });
       });
     }).then(function () { return true; });
   }
 
+  // B1: once an event is shown IN-APP, ask the SW to close the matching system notification (same tag as the push:
+  // vt_<type>_<entityId>) so the user never sees both an in-app banner and a lock-screen copy of the same event.
+  function closeOutside(ev) {
+    try { var tag = 'vt_' + (ev.type || '') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '');
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: 'VT_INAPP_SHOWN', tag: tag, eventId: ev.id }); } catch (_) { }
+  }
   function recordCenter(ev) {
     try {
       if (!root.WkInbox || !WkInbox.add) return;
