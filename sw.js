@@ -1,4 +1,4 @@
-const V = 'alfred-v53';
+const V = 'alfred-v54';
 // deploy: journey push detection (4-min tolerance + nj routing) [v50]
 const STATIC = ['./manifest.json', './icon.svg', './hebrew-time.js', './routine-schedule.js', './workout-core.js', './workout.js', './wk-copy.js', './wk-coach.js', './wk-mascot.js', './wk-brief.js', './wk-insights.js', './wk-inbox.js', './workout-live.js', './notify.js', './heebo.woff2', './heebo-latin.woff2', './heebo-latin-ext.woff2', './frank-ruhl.woff2'];
 try { importScripts('./wk-inbox.js'); } catch (e) { }   // J9: the inbox store (WkInbox) is available in the SW too
@@ -50,6 +50,19 @@ function _swIdbPut(record){
 async function _swV2Enabled(){
   const rec=await _swIdbGet('meta:v2Enabled');
   return !!(rec&&rec.enabled);
+}
+// fix6/decision4: write the Notify delivery-ledger row ('shown') on push receipt, into the SAME IndexedDB the client
+// envelope uses (notify.js: DB 'alfred-notif-ledger', store 'ledger', keyPath 'id'), so the center status line reflects
+// pushes that arrived while the app was closed. Best-effort; never blocks the guaranteed showNotification.
+function _swLedgerShown(id,meta){
+  return new Promise((res)=>{
+    try{
+      const req=indexedDB.open('alfred-notif-ledger',1);
+      req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('ledger'))db.createObjectStore('ledger',{keyPath:'id'});};
+      req.onsuccess=()=>{try{const db=req.result;if(!db.objectStoreNames.contains('ledger')){res(false);return;}const tx=db.transaction('ledger','readwrite');const os=tx.objectStore('ledger');const g=os.get(id);g.onsuccess=()=>{const r=g.result||{id:id};r.state='shown';r.shownAt=Date.now();if(meta)for(const k in meta)r[k]=meta[k];os.put(r);};tx.oncomplete=()=>res(true);tx.onerror=()=>res(false);}catch(_){res(false);}};
+      req.onerror=()=>res(false);
+    }catch(_){res(false);}
+  });
 }
 // ── SW debug log — writes to IDB debug:log for the in-app viewer ──
 // Two entry points:
@@ -219,7 +232,10 @@ self.addEventListener('push', e => {
       // V53 dedup: tell any visible client this event was shown as a system push, so it does NOT also surface an
       // in-app card for the same event id (eventId = the client ledger id, carried in the push payload).
       try{if(payload&&payload.eventId){const cs=await self.clients.matchAll({type:'window',includeUncontrolled:true});cs.forEach(c=>{try{c.postMessage({type:'VT_NOTIF_SHOWN',id:payload.eventId});}catch(_){}});}}catch(_){}
-      try{if(!swallow&&self.WkInbox&&self.WkInbox.add){const cat=(payload&&payload.type==='workout')?'אימון':(payload&&payload.type==='task')?'משימה':((payload&&payload.type)||'אחר');const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,test:/בדיקה/.test(data.body||'')});}}catch(_){}
+      // fix6/decision4: category = the TAB KEY (workout/routine/task), preferring the worker-sent payload.category;
+      // write BOTH the center item (WkInbox) AND the Notify ledger row so the tab filter + status line are correct.
+      try{if(!swallow&&self.WkInbox&&self.WkInbox.add){const cat=(payload&&payload.category)||(payload&&payload.type)||'אחר';const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,test:/בדיקה/.test(data.body||'')});}}catch(_){}
+      try{const lid=(payload&&payload.eventId)||(payload&&payload.type&&payload.id!=null?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):null);if(!swallow&&lid)await _swLedgerShown(lid,{type:(payload&&payload.type)||null,moment:(payload&&payload.moment)||null,title:data.title||'',body:data.body||''});}catch(_){}
     })();
     if(!swallow){ try{await self.registration.showNotification(data.title,opts);}catch(_){} }   // the guaranteed pop
     // V53 (F): set the app badge from the SW on each shown push (count of currently-shown system notifications);

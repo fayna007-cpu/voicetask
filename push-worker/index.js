@@ -77,7 +77,7 @@ export default {
     // GET /health — capability probe (no secrets); always fresh (no-store via CORS).
     if(path==='/health'){
       if(req.method!=='GET'&&req.method!=='HEAD')return json({error:'method not allowed'},405);
-      return json({version:'2026-11-29a',routes:['subscribe','schedule','cleanup','send-now']});
+      return json({version:'2026-12-01a',routes:['subscribe','schedule','cleanup','send-now']});
     }
 
     // the POST endpoints: parse the body ONCE here -> malformed JSON is a 400, never a 500 (W3)
@@ -196,12 +196,13 @@ export default {
       const items=due[userId].sort((a,b)=>(b.notif.priority||0)-(a.notif.priority||0));   // highest priority survives the cap
       for(const {key,notif} of items){
         const exempt=notif.userSet||notif.moment==='rest_end';          // user reminders + rest-end backup bypass cap+quiet
+        const capExempt=exempt||notif.moment==='rescue'||notif.moment==='r_miss';   // missed workout/routine/task push bypasses ONLY the 3/day cap (still obeys quiet hours)
         const lock=notif.channelLock!==false, alfred=notif.alfred!==false;
         let send=true;
-        if(!exempt&&alfred&&lock){ const hr=hourTZ(now); if((hr>=22||hr<7)&&!notif.quietBypass)send=false; else if(lockCount>=3)send=false; }   // quietBypass skips quiet hours but still obeys the 3/day cap
+        if(!exempt&&alfred&&lock){ const hr=hourTZ(now); if((hr>=22||hr<7)&&!notif.quietBypass)send=false; else if(lockCount>=3&&!capExempt)send=false; }   // quietBypass skips quiet hours; capExempt skips the 3/day cap only
         if(send&&sub){
           try{const r=await sendPush(sub,notif,env);if(r.status===410)await env.KV.delete(`sub:${userId}`);}catch(e){console.error('sendPush failed:',e);}
-          if(!exempt&&alfred&&lock)lockCount++;
+          if(alfred&&lock&&!capExempt)lockCount++;                       // a cap-exempt push never counts toward the 3/day total
         }
         await env.KV.delete(key);                                        // fire-once (sent or suppressed by cap/quiet)
       }

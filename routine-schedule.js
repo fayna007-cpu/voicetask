@@ -199,8 +199,12 @@
   function inHomeWindow(iso, durationMin, completed, now) {
     now = now || new Date();
     var w = homeWindow(now), day = ymdIn(new Date(iso));
-    if (day < w.from || day > w.to) return false;
-    return !!completed || new Date(+new Date(iso) + (durationMin || 60) * 60000) > now;
+    if (day > w.to) return false;                                   // too far ahead -> hide
+    var end = +new Date(iso) + (durationMin || 60) * 60000;
+    if (completed) return day >= w.from;                            // completed: shown within the week window (unchanged)
+    if (end > +now) return day >= w.from;                           // upcoming / still active today (unchanged)
+    // fix4/Q(b): past its end and NOT completed = "הוחמץ" — keep it visible until resolved (no more day-rollover drop)
+    return (+now - end) <= 14 * 24 * 3600000;
   }
 
   // ── derived values for the UI and the legacy fields ──
