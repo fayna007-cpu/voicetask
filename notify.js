@@ -239,6 +239,7 @@
     evening_before: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'home'] },
     workout_morning: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'home'] },
     half_hour: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'banner', 'home'] },
+    card_open: { type: 'workout', level: 2, voice: 'coach', channels: ['lock', 'banner', 'home'] },
     time_to_go: { type: 'workout', level: 3, voice: 'coach', channels: ['lock', 'banner'] },
     coach_line: { type: 'workout', level: 1, voice: 'coach', channels: ['inapp'] },
     rest_end: { type: 'workout', level: 1, voice: 'coach', channels: ['inapp', 'lock'] },
@@ -274,8 +275,10 @@
   }
   function batchToEvent(n) {
     var p = n.payload; if (!p || !p.type) return null;
+    var moment = n.moment;
+    if (moment === 'rescue' || moment === 'r_miss') return null;   // A/B: the missed flow (nfMissedScan) owns the in-app miss — never a second banner from the batch
     var voice = p.type === 'workout' ? 'coach' : 'assistant', prefix = voice === 'coach' ? 'המאמן' : 'אלפרד';
-    var moment = n.moment, label = LBL[moment] || '', decision = (moment === 'rescue' || moment === 'long_pause');
+    var label = LBL[moment] || '', decision = (moment === 'long_pause');
     var snooze = function (ev) { try { if (root._v2RouteAction) _v2RouteAction('snooze', p.type, p.id); } catch (_) { } };
     var done = function (ev) { try { if (root.markNotifDone) markNotifDone(p.type, p.id); else if (root._swMarkDoneClient) _swMarkDoneClient(p); } catch (_) { } };
     var actions;
@@ -285,7 +288,7 @@
     } else {
       actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
     }
-    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: moment === 'rescue' || moment === 'r_miss' ? 'warn' : undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: strip(prefix + ' · ' + label), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet };
+    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: strip(n.title || (prefix + ' · ' + label)), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet };
   }
   var _sched = {};
   function schedulerTick() {
