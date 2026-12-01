@@ -531,8 +531,8 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
       <div class="nf-moment-row" data-m="r_day_summary" data-label="סיכום יומי/שבועי (20)" data-toggle="1"></div>
       <div class="settings-row" style="cursor:default">
         <div class="settings-row-body">
-          <div class="settings-row-title">מערכת התראות חדשה (v2)</div>
-          <div class="settings-row-sub">כפתורי "בוצע"/"דחה" בהתראה + סינון התראות למשימות שכבר טופלו · תכונה בבדיקה</div>
+          <div class="settings-row-title">כפתורי פעולה בהתראה (v2) — לא המעטפת</div>
+          <div class="settings-row-sub">נפרד מ"מעטפת התראות חדשה": רק כפתורי "בוצע"/"דחה" על ההתראה + סינון משימות שכבר טופלו · בבדיקה</div>
         </div>
         <label class="rtoggle"><input type="checkbox" id="v2-toggle" onchange="onV2ToggleChange(this.checked)"><span class="rtoggle-sl"></span></label>
       </div>
@@ -543,22 +543,24 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
         </div>
         <label class="rtoggle"><input type="checkbox" id="nf-v53-toggle" checked onchange="toggleNotifV53(this.checked)"><span class="rtoggle-sl"></span></label>
       </div>
-      <div class="settings-row" onclick="testV2PushNow()">
-        <div class="settings-row-ico" style="background:oklch(0.55 0.18 285 / 0.2);color:oklch(0.78 0.18 285)">🧪</div>
-        <div class="settings-row-body">
-          <div class="settings-row-title">בדיקת פוש v2 מיידי</div>
-          <div class="settings-row-sub">שלח פוש חי עם כפתורי בוצע/דחה על משימה אמיתית</div>
+      <!-- H4: dev-only tools collapsed into one group at the bottom -->
+      <details class="settings-dev">
+        <summary class="settings-row" style="cursor:pointer;list-style:none"><div class="settings-row-body"><div class="settings-row-title">כלי פיתוח</div><div class="settings-row-sub">בדיקות v2 ולוג debug — למפתחים</div></div><div class="settings-row-arrow">›</div></summary>
+        <div class="settings-row" onclick="testV2PushNow()">
+          <div class="settings-row-body">
+            <div class="settings-row-title">בדיקת פוש v2 מיידי</div>
+            <div class="settings-row-sub">שלח פוש חי עם כפתורי בוצע/דחה על משימה אמיתית</div>
+          </div>
+          <div class="settings-row-arrow">›</div>
         </div>
-        <div class="settings-row-arrow">›</div>
-      </div>
-      <div class="settings-row" onclick="v2DebugOpen()">
-        <div class="settings-row-ico" style="background:oklch(0.55 0.14 30 / 0.2);color:oklch(0.78 0.16 30)">🐛</div>
-        <div class="settings-row-body">
-          <div class="settings-row-title">יומן debug v2</div>
-          <div class="settings-row-sub">הצג את הלוגים האחרונים לאבחון בעיות עם התראות</div>
+        <div class="settings-row" onclick="v2DebugOpen()">
+          <div class="settings-row-body">
+            <div class="settings-row-title">יומן debug v2</div>
+            <div class="settings-row-sub">הצג את הלוגים האחרונים לאבחון בעיות עם התראות</div>
+          </div>
+          <div class="settings-row-arrow">›</div>
         </div>
-        <div class="settings-row-arrow">›</div>
-      </div>
+      </details>
     </div>
     <div class="settings-section" style="display:flex;align-items:center;justify-content:space-between">לוח התראות<button onclick="refreshJourneyOnly()" style="font-size:11px;font-weight:600;color:var(--accent);background:none;border:none;cursor:pointer;padding:2px 8px;border-radius:8px">↺ רענן</button></div>
     <div class="settings-cards" id="pushJourneyList" style="margin-bottom:4px;border-radius:18px;overflow:visible;border:none;margin:0 16px 4px;background:transparent"></div>
@@ -2739,9 +2741,17 @@ async function fetchCalendarNotifs(){
     const{items=[]}=await r.json();
     const[mh,mm]=(s.tasks.morningTime||'08:00').split(':').map(Number);
     const reminderMins=s.tasks.reminderMins||30;
+    // BOARD CHECK / GCAL dedup: skip calendar events the APP itself created (workout/routine instances, tasks, bills).
+    // Those already have their own envelope journey/reminders — a gcal copy would duplicate the workout on the board.
+    const appEv=new Set();
+    try{(routines||[]).forEach(r=>Object.values(r.scheduledWeeks||{}).forEach(arr=>(arr||[]).forEach(it=>{const e=it&&typeof it==='object'?it.eventId:null;if(e)appEv.add(String(e));})));}catch(_){}
+    try{(tasks||[]).forEach(t=>{if(t.calendarEventId)appEv.add(String(t.calendarEventId));});}catch(_){}
+    try{(bills||[]).forEach(b=>{if(b.calendarEventId)appEv.add(String(b.calendarEventId));if(b.deadlineEventId)appEv.add(String(b.deadlineEventId));});}catch(_){}
     const notifs=[];
     items.forEach(ev=>{
       if(!ev.start?.dateTime)return;// skip all-day
+      if(ev.id&&appEv.has(String(ev.id)))return;   // app-owned -> the envelope already covers it (no gcal duplicate)
+      if(ev.extendedProperties&&ev.extendedProperties.private&&Object.keys(ev.extendedProperties.private).some(k=>/^vt_/.test(k)))return;   // belt-and-suspenders: app marker
       const start=new Date(ev.start.dateTime);if(start<now)return;
       const name=ev.summary||'אירוע';
       const timeLbl=start.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
