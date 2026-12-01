@@ -543,7 +543,10 @@ body{
 .empty-icon{font-size:40px;display:block;margin-bottom:14px;opacity:.2}
 .empty p{font-size:14px;line-height:1.7}
 .divider{height:1px;background:var(--border);margin:4px 20px 12px;opacity:.6}
-.toast{position:fixed;bottom:calc(var(--nav-h) + 8px);left:16px;right:16px;max-width:448px;margin:0 auto;transform:translateY(140px);background:var(--surface2);color:var(--text);border:1px solid var(--border2);padding:11px 16px;border-radius:20px;font-size:14px;font-weight:600;box-shadow:0 8px 32px oklch(0 0 0 / 0.5);z-index:9999;transition:transform .32s cubic-bezier(.34,1.56,.64,1);pointer-events:none;direction:rtl;display:flex;align-items:center;gap:10px;justify-content:space-between}
+/* fix8 (real cause): bottom clears the nav + safe area + 12px, z above the nav; the HIDDEN resting transform moves the
+   toast fully off-screen (100% of its own height + 160px), so a tall/2-line toast never peeks as a dark sliver under the
+   nav at the viewport bottom. Applies to every toast (undo/confirm/info) — they all use this one #toast element. */
+.toast{position:fixed;bottom:calc(var(--nav-h) + 12px);left:16px;right:16px;max-width:448px;margin:0 auto;transform:translateY(calc(100% + 160px));background:var(--surface2);color:var(--text);border:1px solid var(--border2);padding:11px 16px;border-radius:20px;font-size:14px;font-weight:600;box-shadow:0 8px 32px oklch(0 0 0 / 0.5);z-index:10000;transition:transform .32s cubic-bezier(.34,1.56,.64,1);pointer-events:none;direction:rtl;display:flex;align-items:center;gap:10px;justify-content:space-between}
 .toast.on{transform:translateY(0);pointer-events:auto}
 #toastMsg{flex:1;text-align:center}
 .toast-close{flex-shrink:0;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;padding:0 2px;line-height:1;font-family:inherit;touch-action:manipulation}
@@ -2696,7 +2699,7 @@ body.wk-lock .siri-orb, body.wk-lock .siri-orb *, body.wk-lock .siri-bar, body.w
 .lux .bottom-nav::after{height:96px}
 
 /* item 7d — the toast sits ABOVE the floating nav pill and never over the center mic */
-.lux .toast{bottom:calc(86px + env(safe-area-inset-bottom,0px))}
+.lux .toast{bottom:calc(var(--nav-h) + 24px)}   /* fix8: the lux nav floats (bottom sab+8, height 64); clear its top by 16px and track --nav-h instead of a hardcoded 86px */
 
 /* item 1c — the rest ring renders >=200px visible at 390x844 (gold circle ~0.92 of the container) */
 .wk-rest-compact .wk-ring-xl{width:244px;height:244px}
