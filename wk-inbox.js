@@ -18,7 +18,7 @@
   // add an item (dedupe by id). Prunes to CAP newest + drops items older than KEEP_MS.
   function add(item) {
     if (!item || !item.id) return Promise.resolve(false);
-    var it = { id: String(item.id), ts: item.ts || Date.now(), category: item.category || 'אחר', title: String(item.title || ''), body: String(item.body || ''), read: !!item.read, deepLink: item.deepLink || null, expireAt: item.expireAt || null };
+    var it = { id: String(item.id), ts: item.ts || Date.now(), category: item.category || 'אחר', title: String(item.title || ''), body: String(item.body || ''), read: !!item.read, deepLink: item.deepLink || null, expireAt: item.expireAt || null, eventId: item.eventId || null };   // G2: eventId links the item to its ledger row (status line)
     if (item.test || /^(test|wk_test)/.test(it.id)) return Promise.resolve(false);   // never record a test PUSH as a journey item (N5's own 'בדיקה' item uses expireAt, not test)
     return open().then(function (db) {
       return new Promise(function (res, rej) {
@@ -45,6 +45,7 @@
   function list() { return all().then(function (l) { return l.sort(function (a, b) { return b.ts - a.ts; }); }); }
   function unreadCount() { return all().then(function (l) { return l.filter(function (x) { return !x.read; }).length; }); }
   function markRead(id) { return tx('readwrite', function (os) { var g = os.get(String(id)); g.onsuccess = function () { var v = g.result; if (v && !v.read) { v.read = true; os.put(v); } }; }); }
+  function markReadMany(ids) { if (!ids || !ids.length) return Promise.resolve(); return tx('readwrite', function (os) { ids.forEach(function (id) { var g = os.get(String(id)); g.onsuccess = function () { var v = g.result; if (v && !v.read) { v.read = true; os.put(v); } }; }); }); }   // G1: bulk mark-read for the 2s-viewed sweep
   function markAll() { return tx('readwrite', function (os) { os.getAll().onsuccess = function (e) { (e.target.result || []).forEach(function (v) { if (!v.read) { v.read = true; os.put(v); } }); }; }); }
 
   function _clear() { return tx('readwrite', function (os) { os.clear(); }); }
@@ -80,7 +81,7 @@
         + '<div class="wk-nc-head">' + catLabel(it.category) + '<span class="wk-nc-time">' + (it.read ? '' : '<span class="wk-nc-dot" aria-label="חדש"></span>') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'
         + '<div class="wk-nc-title">' + esc(it.title) + '</div>'
         + (it.body ? '<div class="wk-nc-body">' + esc(it.body) + '</div>' : '')
-        + '<div class="wk-nc-status" data-sid="' + esc(it.id) + '"></div>'
+        + '<div class="wk-nc-status" data-sid="' + esc(it.eventId || it.id) + '"></div>'
         + '<div class="wk-nc-acts"><button class="wk-nc-act" data-act="open" data-id="' + esc(it.id) + '">פתח</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button></div>'   // expanded (tap): פתח / דחה
         + '<div class="wk-nc-swipe"><button class="wk-nc-act" data-act="done" data-id="' + esc(it.id) + '">בוצע</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button><button class="wk-nc-act del" data-act="del" data-id="' + esc(it.id) + '">מחק</button></div>'   // S7 swipe: בוצע / דחה / מחק
         + '</div>';
@@ -108,6 +109,9 @@
       Promise.all([list(), unreadCount()]).then(function (r) {
         render(el, r[0], r[1]); el.classList.add('on');
         try { if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(function () { }); } catch (_) { }   // #12: badge cleared when the center is read
+        // G1: items viewed for 2 seconds become read (so the unread counter stops piling up); opening/acting marks read too
+        if (el._readT) clearTimeout(el._readT);
+        el._readT = setTimeout(function () { var cards = el.querySelectorAll('.wk-nc-card.unread'); if (!cards.length) return; var ids = []; cards.forEach(function (c) { ids.push(c.getAttribute('data-id')); c.classList.remove('unread'); var d = c.querySelector('.wk-nc-dot'); if (d) d.remove(); }); markReadMany(ids).then(refreshBell).catch(function () { }); }, 2000);
         el.onclick = function (ev) {
           var x = ev.target.closest('.wk-nc-x'); if (x) { closeCenter(); return; }
           var ch = ev.target.closest('.wk-nc-chip'); if (ch) { filter = ch.getAttribute('data-f'); openCenter(); return; }

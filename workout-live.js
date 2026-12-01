@@ -1694,8 +1694,9 @@
     b.notifications.forEach(function (n) {
       if (n.fireAt <= now || (winMs && n.fireAt > now + winMs) || cfg.types[n.type] === false) return;
       if (cfg.muteDay && W.ymdIn(new Date(n.fireAt)) === cfg.muteDay) return;   // "השתק את היום" silences the rest of that day
+      var ck = n.type === 'timetogo' ? 'unlock' : n.type;   // D: 'timetogo' (at start) reuses the existing 'unlock' copy for its body; nfEnrich sets the final S8 title ("הגיע הזמן")
       var vars = notifVars(b, n, tz), ds = n.instance ? n.instance.dt : n.type, seed = n.type + '|' + ds;
-      var title = fillNotify(n.type, 'title', vars, seed), body = fillNotify(n.type, 'body', vars, seed);
+      var title = fillNotify(ck, 'title', vars, seed), body = fillNotify(ck, 'body', vars, seed);
       if (!title && !body) return;
       var rid = n.instance ? n.instance.routineId : '', id = 'wk_' + n.type + '_' + rid + '_' + ds;
       // deep-link target: an instance -> the ready screen; weeklyReview -> insights; backup -> the export (B3/B4)

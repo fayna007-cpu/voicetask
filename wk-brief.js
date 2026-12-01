@@ -145,7 +145,12 @@
       add('eveningBefore', at(W.addDaysYmd(x.ymd, -1), ev.h, ev.m));
       add('morning', at(x.ymd, mo.h, mo.m));
       add('warmup', x.ms - ((o.notif && o.notif.warmup != null ? o.notif.warmup : 45)) * 60000);   // fix5/decision2: configurable warmup minutes (default 45)
-      if (!started) { add('unlock', x.ms); add('rescue', x.ms + 30 * 60000); }   // moment 11: missed push at START+30 (e.g. 19:00 -> 19:30)
+      var unlockMin = x.r.wkUnlockMin == null ? 30 : x.r.wkUnlockMin;
+      if (!started) {
+        add('unlock', x.ms - unlockMin * 60000);   // D: card unlocks 30m before -> ONE "האימון נפתח" notification ("פתיחת האימון" row)
+        add('timetogo', x.ms);                      // moment 4: "הגיע הזמן" at the workout time
+        add('rescue', x.ms + 30 * 60000);           // moment 11: missed push at START+30 (cap-exempt)
+      }
     });
     // Friday teaser (summary) at 18:00, once in the window
     var fri = nextFriday(now, tz); if (fri > now && fri <= WIN) out.push({ type: 'fridayTeaser', fireAt: fri, instance: null, muscle: null });
@@ -174,8 +179,11 @@
   // are MANDATORY, so the three pre-workout lock pushes on the workout day — morning, warmup, unlock — MUST survive the cap.
   // rescue now ranks below them (moment 11 is ALSO delivered in-app by the missed-flow decision sheet, so losing its lock
   // push on a 4-push day is covered). postWorkout (J4, 21:00) is mutually exclusive with rescue in practice (done XOR not-started).
-  var PRI = { unlock: 0, morning: 2, warmup: 3, postWorkout: 4, rescue: 5, eveningBefore: 6, fridayTeaser: 7, weeklyReview: 8, backup: 9 };
-  var CAP_EXEMPT = { rescue: 1 };   // the missed-workout push bypasses the 3/day cap (spec moment 11) — never dropped here
+  var PRI = { timetogo: 0, unlock: 1, morning: 2, warmup: 3, postWorkout: 4, rescue: 5, eveningBefore: 6, fridayTeaser: 7, weeklyReview: 8, backup: 9 };
+  // The CORE single-workout journey (morning, warmup, unlock-open, time-to-go, rescue) bypasses the 3/day cap: the spec's
+  // mandatory workout-day moments cannot coexist with a 3-push cap, so the cap governs only NON-journey Alfred pushes
+  // (eveningBefore of other days, friday teaser, weekly review, backup). Reported to the user.
+  var CAP_EXEMPT = { rescue: 1, timetogo: 1, unlock: 1, warmup: 1, morning: 1 };
   function capPerDay(list, tz) {
     var byDay = {};
     list.forEach(function (n) { var k = W.ymdIn(new Date(n.fireAt), tz); (byDay[k] = byDay[k] || []).push(n); });

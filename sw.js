@@ -1,4 +1,4 @@
-const V = 'alfred-v54';
+const V = 'alfred-v55';
 // deploy: journey push detection (4-min tolerance + nj routing) [v50]
 const STATIC = ['./manifest.json', './icon.svg', './hebrew-time.js', './routine-schedule.js', './workout-core.js', './workout.js', './wk-copy.js', './wk-coach.js', './wk-mascot.js', './wk-brief.js', './wk-insights.js', './wk-inbox.js', './workout-live.js', './notify.js', './heebo.woff2', './heebo-latin.woff2', './heebo-latin-ext.woff2', './frank-ruhl.woff2'];
 try { importScripts('./wk-inbox.js'); } catch (e) { }   // J9: the inbox store (WkInbox) is available in the SW too
@@ -234,7 +234,7 @@ self.addEventListener('push', e => {
       try{if(payload&&payload.eventId){const cs=await self.clients.matchAll({type:'window',includeUncontrolled:true});cs.forEach(c=>{try{c.postMessage({type:'VT_NOTIF_SHOWN',id:payload.eventId});}catch(_){}});}}catch(_){}
       // fix6/decision4: category = the TAB KEY (workout/routine/task), preferring the worker-sent payload.category;
       // write BOTH the center item (WkInbox) AND the Notify ledger row so the tab filter + status line are correct.
-      try{if(!swallow&&self.WkInbox&&self.WkInbox.add){const cat=(payload&&payload.category)||(payload&&payload.type)||'אחר';const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,test:/בדיקה/.test(data.body||'')});}}catch(_){}
+      try{if(!swallow&&self.WkInbox&&self.WkInbox.add){const cat=(payload&&payload.category)||(payload&&payload.type)||'אחר';const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,eventId:(payload&&payload.eventId)||null,test:/בדיקה/.test(data.body||'')});}}catch(_){}
       try{const lid=(payload&&payload.eventId)||(payload&&payload.type&&payload.id!=null?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):null);if(!swallow&&lid)await _swLedgerShown(lid,{type:(payload&&payload.type)||null,moment:(payload&&payload.moment)||null,title:data.title||'',body:data.body||''});}catch(_){}
     })();
     if(!swallow){ try{await self.registration.showNotification(data.title,opts);}catch(_){} }   // the guaranteed pop
@@ -350,6 +350,11 @@ self.addEventListener('message', event => {
     if(event.data.actions)opts.actions=event.data.actions;
     if(event.data.requireInteraction||(event.data.body&&event.data.body.length>40))opts.requireInteraction=true;
     self.registration.showNotification(event.data.title,opts);
+  }
+  // B1: the app showed this event in-app -> close the matching system notification by tag (and badge-refresh) so the user never sees both.
+  if(event.data&&event.data.type==='VT_INAPP_SHOWN'&&event.data.tag){
+    event.waitUntil((async()=>{ try{ const ns=await self.registration.getNotifications({tag:event.data.tag}); ns.forEach(n=>{try{n.close();}catch(_){}});
+      if(self.navigator&&self.navigator.setAppBadge){const all=await self.registration.getNotifications();if(all.length)self.navigator.setAppBadge(all.length).catch(()=>{});else self.navigator.clearAppBadge&&self.navigator.clearAppBadge().catch(()=>{});} }catch(_){} })());
   }
 });
 
