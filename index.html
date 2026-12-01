@@ -3876,7 +3876,8 @@ async function confirmPostpone(opts){
       saveRoutines();render();
       scheduleSmartPushNotifs();
     }
-    toast(newEventId?'📅 שגרה נדחתה — היומן עודכן':'📅 שגרה נדחתה');
+    // CHECK: confirm WHERE it moved, so a postponed workout/routine always shows a visible "הוזז ל-…" toast
+    try{ const _nd=new Date(newDt); toast('הוזז ל-'+_nd.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'short'})+' '+_nd.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false})); }catch(_){ toast('הוזז למועד החדש'); }
   } else if(type==='bill'){
     const b=bills.find(x=>x.id===taskId);if(!b)return;
     closePostpone();toast('⏳ דוחה ומנקה יומן...');
