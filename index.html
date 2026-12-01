@@ -3908,7 +3908,12 @@ async function confirmPostpone(opts){
       scheduleSmartPushNotifs();
     }
     // CHECK: confirm WHERE it moved, so a postponed workout/routine always shows a visible "הוזז ל-…" toast
-    try{ const _nd=new Date(newDt); toast('הוזז ל-'+_nd.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'short'})+' '+_nd.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false})); }catch(_){ toast('הוזז למועד החדש'); }
+    try{ const _nd=new Date(newDt); const _tm=_nd.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}); toast('הוזז ל-'+_nd.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'short'})+' '+_tm);
+      // Item 5: a move past the evening-before time / into quiet hours sends no hindsight push (queue() drops past fireAt);
+      // record ONE L1 center item confirming the move, so there is still a trace on the board.
+      try{ const _isWk=(r.kind==='workout'); const _rel=(typeof _nfRelDay==='function')?_nfRelDay(+_nd):''; const _nm=r.name||r.text||(_isWk?'אימון':'שגרה');
+        if(window.WkInbox&&WkInbox.add)WkInbox.add({id:'moved_'+r.id+'_'+newDt,ts:Date.now(),category:_isWk?'workout':'routine',title:(_isWk?'המאמן · ':'אלפרד · ')+'הוזז '+_rel,body:(window.Notify?Notify.strip(_nm+', '+_tm):_nm+', '+_tm),deepLink:_isWk?'workout':null}); }catch(_){}
+    }catch(_){ toast('הוזז למועד החדש'); }
   } else if(type==='bill'){
     const b=bills.find(x=>x.id===taskId);if(!b)return;
     closePostpone();toast('⏳ דוחה ומנקה יומן...');
@@ -4788,6 +4793,16 @@ async function createCalendarEvent(routine,dateTimeStr){
     return await res.json();
   }catch(e){return{id:'local_'+Date.now()};}
 }
+// Item 7 (GCAL root cause): UPDATE an existing event's time in place (PATCH) — moving a workout must not create a second copy.
+async function updateCalendarEventTime(eventId,routine,newDt){
+  const token=await getToken();
+  if(!token||!eventId||String(eventId).startsWith('local_'))return null;
+  const start=new Date(newDt),end=new Date(start.getTime()+(routine.duration||60)*60000);
+  const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try{const res=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events/'+encodeURIComponent(eventId),
+    {method:'PATCH',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({start:{dateTime:start.toISOString(),timeZone:tz},end:{dateTime:end.toISOString(),timeZone:tz}})});
+    if(!res.ok)return null;return await res.json();}catch(_){return null;}
+}
 
 function openRoutineForm(prefill,editId){
   editingRoutineId=editId||null;
@@ -4998,16 +5013,21 @@ async function moveRoutineInstance(routineId,oldDateStr,newDt){
   saveRoutines();render();
   let calendar='none';
   const marker='vt_routine_id:'+r.id;
-  let olds=oldEv?[oldEv]:[];
-  if(!olds.length){try{olds=(await routineEventsAt(r,oldDateStr)).map(e=>e.id);}catch(_){olds=[];}}
-  if(olds.length){
-    for(const id of olds)await delEventOrOrphan(id,marker,oldDateStr);   // failure -> orphan, never swallowed
-    let ev=null;
-    try{ev=await createCalendarEvent(r,newDt);}catch(_){}
-    const okEv=ev&&ev.id&&!String(ev.id).startsWith('local_');
-    Object.values(r.scheduledWeeks).forEach(arr=>arr.forEach(item=>{if(item&&typeof item==='object'&&item.dt===newDt)item.eventId=okEv?ev.id:null;}));
-    calendar=okEv?'moved':'failed';
-    saveRoutines();
+  const setNewEventId=id=>Object.values(r.scheduledWeeks).forEach(arr=>arr.forEach(item=>{if(item&&typeof item==='object'&&item.dt===newDt)item.eventId=id;}));
+  if(oldEv){
+    // Item 7: UPDATE the existing event in place — never delete+create, so the workout can never appear twice.
+    const up=await updateCalendarEventTime(oldEv,r,newDt);
+    if(up&&up.id){ setNewEventId(up.id); calendar='moved'; saveRoutines(); }
+    else { // PATCH failed -> last-resort delete+create
+      await delEventOrOrphan(oldEv,marker,oldDateStr);
+      let ev=null;try{ev=await createCalendarEvent(r,newDt);}catch(_){}
+      const okEv=ev&&ev.id&&!String(ev.id).startsWith('local_'); setNewEventId(okEv?ev.id:null); calendar=okEv?'moved':'failed'; saveRoutines();
+    }
+  } else {
+    let olds=[];try{olds=(await routineEventsAt(r,oldDateStr)).map(e=>e.id);}catch(_){olds=[];}
+    for(const id of olds)await delEventOrOrphan(id,marker,oldDateStr);
+    let ev=null;try{ev=await createCalendarEvent(r,newDt);}catch(_){}
+    const okEv=ev&&ev.id&&!String(ev.id).startsWith('local_'); setNewEventId(okEv?ev.id:null); calendar=okEv?'moved':'failed'; saveRoutines();
   }
   scheduleSmartPushNotifs();
   return{ok:true,calendar};
@@ -5397,7 +5417,10 @@ function nfEnrich(n){
     n.payload=Object.assign({},p,{eventId:n.id,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
     if(p.type==='workout'){ n.alfred=true;
       if(s==='restEnd'){n.moment='rest_end';n.level=1;}
-      else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;}       // D: card unlock (30m before) -> "האימון נפתח"
+      else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;
+        // Item 4: if the card-unlock is within 20 min of the warmup push, it is IN-APP ONLY (no extra lock push) — banner + center item.
+        try{var _wu=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45;var _pp=String(p.id).split('__');var _rr=(routines||[]).find(x=>String(x.id)===String(_pp[0]));var _um=(_rr&&_rr.wkUnlockMin!=null)?_rr.wkUnlockMin:30;if((_wu-_um)<=20)n.inAppOnly=true;}catch(_){n.inAppOnly=true;}
+      }
       else if(/timetogo|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;n.quietBypass=true;}
       else if(/rescue/.test(s)){n.moment='rescue';n.level=2;n.priority=3;}
       else if(/eve/.test(s)){n.moment='evening_before';n.level=2;n.priority=2;}
@@ -5429,6 +5452,7 @@ async function scheduleToPushServer(notifications){
   if(PUSH_SERVER.includes('REPLACE'))return;
   const userId=gAuth?.email||'anon';
   try{(notifications||[]).forEach(nfEnrich);}catch(_){}
+  try{notifications=(notifications||[]).filter(n=>!n.inAppOnly);}catch(_){}   // Item 4: inAppOnly events (card-unlock near warmup) never go to the worker — in-app + center only
   try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
   catch(e){console.warn('scheduleToPushServer:',e);}
 }
