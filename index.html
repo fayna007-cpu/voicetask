@@ -4206,7 +4206,8 @@ function toast(msg,dur=2400){
   clearTimeout(el._t);
   el.classList.remove('on');
   void el.offsetHeight;
-  if(msgEl)msgEl.innerHTML=msg;
+  // no-emoji rule: strip emoji from every toast text without changing wording (HTML tags carry no emoji, so they survive)
+  if(msgEl)msgEl.innerHTML=String(msg).replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}️\u{1F1E6}-\u{1F1FF}]/gu,'').replace(/^\s+/,'').replace(/\s{2,}/g,' ');
   el.classList.add('on');
   el._t=setTimeout(closeToast,dur);
 }
