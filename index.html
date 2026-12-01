@@ -516,6 +516,19 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
       <div class="settings-row" onclick="nfSendExample('routine_miss')"><div class="settings-row-ico purple">🔁</div><div class="settings-row-body"><div class="settings-row-title">שגרה שהוחמצה</div></div><div class="settings-row-arrow">›</div></div>
       <div class="settings-row" onclick="nfSendExample('rest_end')"><div class="settings-row-ico yellow">🔔</div><div class="settings-row-body"><div class="settings-row-title">סיום מנוחה</div></div><div class="settings-row-arrow">›</div></div>
       <div class="settings-row" onclick="nfSendAll()"><div class="settings-row-ico" style="background:oklch(0.55 0.18 145 / 0.2);color:oklch(0.72 0.2 145)">▶️</div><div class="settings-row-body"><div class="settings-row-title">בדיקת כל הצינור</div><div class="settings-row-sub">מפעיל את כל הדוגמאות ברצף, 20 שניות בין כל אחת</div></div><div class="settings-row-arrow">›</div></div>
+      <!-- fix5: per-moment on/off (wired to nfMomentToggle -> Notify.pref/momentEnabled) + "שלח לי דוגמה" where no R2 button above covers it. -->
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">מומנטים של אימון — הפעלה ודוגמה</div></div></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">סיום מנוחה</div></div><input type="checkbox" id="nfm-rest_end" onchange="nfMomentToggle('rest_end',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">שיא חדש (PR)</div></div><button class="notif-test-btn" onclick="nfSendExample('pr')">דוגמה</button><input type="checkbox" id="nfm-pr" onchange="nfMomentToggle('pr',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">הפסקה ארוכה</div></div><button class="notif-test-btn" onclick="nfSendExample('long_pause')">דוגמה</button><input type="checkbox" id="nfm-long_pause" onchange="nfMomentToggle('long_pause',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">סיכום בוקר שאחרי</div></div><button class="notif-test-btn" onclick="nfSendExample('morning_after')">דוגמה</button><input type="checkbox" id="nfm-morning_after" onchange="nfMomentToggle('morning_after',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">אימון שהוחמץ / rescue</div></div><input type="checkbox" id="nfm-missed" onchange="nfMomentToggle('missed',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">שגרות ומשימות (מומנטים 13–20)</div></div></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">ערב לפני (13)</div></div><button class="notif-test-btn" onclick="nfSendExample('r_evening_before')">דוגמה</button><input type="checkbox" id="nfm-r_evening_before" onchange="nfMomentToggle('r_evening_before',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">סיכום בוקר (14)</div></div><button class="notif-test-btn" onclick="nfSendExample('r_morning_summary')">דוגמה</button><input type="checkbox" id="nfm-r_morning_summary" onchange="nfMomentToggle('r_morning_summary',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">כרטיס עכשיו (17)</div></div><button class="notif-test-btn" onclick="nfSendExample('r_now_card')">דוגמה</button><input type="checkbox" id="nfm-r_now_card" onchange="nfMomentToggle('r_now_card',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">משימה אחת להיום (18)</div></div><button class="notif-test-btn" onclick="nfSendExample('r_one_today')">דוגמה</button><input type="checkbox" id="nfm-r_one_today" onchange="nfMomentToggle('r_one_today',this.checked)"></div>
+      <div class="settings-row" style="cursor:default"><div class="settings-row-body"><div class="settings-row-title">סיכום יומי/שבועי (20)</div></div><button class="notif-test-btn" onclick="nfSendExample('r_day_summary')">דוגמה</button><input type="checkbox" id="nfm-r_day_summary" onchange="nfMomentToggle('r_day_summary',this.checked)"></div>
       <div class="settings-row" style="cursor:default">
         <div class="settings-row-body">
           <div class="settings-row-title">מערכת התראות חדשה (v2)</div>
@@ -2381,6 +2394,7 @@ function loadNotifSettings(){
   const pairs=[['ns-tasks-reminderMins','tasks','reminderMins','value'],['ns-tasks-morningTime','tasks','morningTime','value'],['ns-tasks-overdueAlert','tasks','overdueAlert','checked'],['ns-tasks-followupEnabled','tasks','followupEnabled','checked'],['ns-tasks-followupMins','tasks','followupMins','value'],['ns-routines-reminderMins','routines','reminderMins','value'],['ns-routines-morningTime','routines','morningTime','value'],['ns-routines-followupEnabled','routines','followupEnabled','checked'],['ns-routines-followupMins','routines','followupMins','value'],['ns-bills-payDayTime','bills','payDayTime','value'],['ns-bills-earlyReminderDays','bills','earlyReminderDays','value'],['ns-bills-overdueAlert','bills','overdueAlert','checked'],['ns-bills-monthlyBudget','bills','monthlyBudget','value'],['ns-bills-gmailScan','bills','gmailScan','checked'],['ns-alfred-morningBrief','alfred','morningBrief','checked'],['ns-alfred-morningBriefTime','alfred','morningBriefTime','value'],['ns-productivity-eveningTime','productivity','eveningTime','value'],['ns-productivity-weeklyReview','productivity','weeklyReview','checked']];
   pairs.forEach(([id,section,key,prop])=>{const el=document.getElementById(id);if(!el)return;if(prop==='checked')el.checked=!!notifSettings[section][key];else el.value=notifSettings[section][key];});
   try{const w=document.getElementById('ns-wk-warmup');if(w&&window.WorkoutHome&&WorkoutHome.readNotif)w.value=WorkoutHome.readNotif().warmup;}catch(_){}   // fix5: reflect the configurable warmup minutes
+  try{['rest_end','pr','long_pause','morning_after','missed','r_evening_before','r_morning_summary','r_now_card','r_one_today','r_day_summary'].forEach(function(id){const el=document.getElementById('nfm-'+id);if(el&&window.nfMomentEnabled)el.checked=nfMomentEnabled(id);});}catch(_){}   // fix5: reflect per-moment toggles
 }
 function saveNotifSettings(){
   const g=id=>document.getElementById(id);
@@ -2916,6 +2930,7 @@ function nfMissedSheet(kind,routineId,dateStr,text){
 }
 function nfMissedScan(){
   if(!(window.Notify&&Notify.enabled())||document.hidden)return;
+  if(!nfMomentEnabled('missed'))return;   // fix5: Settings toggle for the missed/rescue flow
   const now=Date.now();
   try{ getRoutineInstances().forEach(inst=>{
     if(inst.completed)return;
@@ -2954,7 +2969,10 @@ function nfSendExample(moment){
     routine_miss:{voice:'assistant',type:'routine',stage:'overdue',inm:'r_miss',label:'פספסת',fact:'מדיטציה, היה ב-08:00',level:2,warn:true},
     rest_end:{voice:'coach',type:'workout',stage:'restEnd',inm:'rest_end',label:'הסט הבא מוכן',fact:'משיכה בכבל, 62.5 ק״ג × 9',level:1}
   };
-  const m=map[moment]; if(!m)return;
+  // generic fallback: any moment id (pr/long_pause/morning_after/r_* 13-20) gets an example via NF_LABEL + MOMENTS voice
+  let m=map[moment];
+  if(!m){ const wk=/^(pr|long_pause|morning_after|summary_now|rest_end|weekly_summary|evening_before|workout_morning|half_hour|time_to_go|rescue)$/.test(moment);
+    m={voice:wk?'coach':'assistant',type:wk?'workout':(moment.indexOf('r_')===0?'routine':'task'),stage:moment,inm:moment,label:(typeof NF_LABEL!=='undefined'&&NF_LABEL[moment])||moment,fact:'דוגמה',level:2}; }
   const f=Notify.s8(m.voice,m.label,m.fact), eventId='demo_'+moment+'_'+Date.now();
   _nfPushNow(m.type,m.stage,f.title,f.body,(m.level>=3||!!m.warn),!!m.act,eventId,moment);
   try{ if(!document.hidden)Notify.fire(m.inm,{type:m.type,voice:m.voice,level:m.level,trigger:m.warn?'warn':undefined,entity:{id:'__demo__',label:m.label},time:'demo'+Date.now(),title:f.title,body:f.body,deepLink:m.type==='workout'?'workout':null}); }catch(_){}
@@ -2987,8 +3005,13 @@ function nfPref(momentId){
   }catch(_){return {on:true};}
 }
 function nfSetWarmup(v){ try{ var n=+v; if(!(n>=0&&n<=180))return; if(window.WorkoutHome&&WorkoutHome.setNotif){WorkoutHome.setNotif(function(p){p.warmupMin=n;}); toast('חימום: '+n+' דק׳ לפני'); try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}} }catch(_){}}
-try{ if(window.Notify){ Notify.pref=nfPref; } }catch(_){}
-window.nfPref=nfPref; window.nfSetWarmup=nfSetWarmup;
+// fix5: a tiny additive on/off store for moments that had no per-moment toggle (routine/task 13-20 + the live-workout
+// moments PR/long-pause/rest-end/morning-after/missed). Default ON; the emitters check nfMomentEnabled before firing.
+function nfMoments(){ try{return JSON.parse(localStorage.getItem('vt_nf_moments')||'{}')||{};}catch(_){return {};} }
+function nfMomentEnabled(id){ try{return nfMoments()[id]!==false;}catch(_){return true;} }
+function nfMomentToggle(id,on){ try{const m=nfMoments();m[id]=!!on;localStorage.setItem('vt_nf_moments',JSON.stringify(m));}catch(_){} }
+try{ if(window.Notify){ Notify.pref=nfPref; Notify.momentEnabled=nfMomentEnabled; } }catch(_){}
+window.nfPref=nfPref; window.nfSetWarmup=nfSetWarmup; window.nfMomentEnabled=nfMomentEnabled; window.nfMomentToggle=nfMomentToggle;
 function onV2ToggleChange(on){
   notifV2SetEnabled(on);
   toast(on?'v2 מופעל — התראות יסוננו לפי סטטוס':'v2 כבוי — התנהגות רגילה');

@@ -145,7 +145,7 @@
       add('eveningBefore', at(W.addDaysYmd(x.ymd, -1), ev.h, ev.m));
       add('morning', at(x.ymd, mo.h, mo.m));
       add('warmup', x.ms - ((o.notif && o.notif.warmup != null ? o.notif.warmup : 45)) * 60000);   // fix5/decision2: configurable warmup minutes (default 45)
-      if (!started) { add('unlock', x.ms); add('rescue', x.ms + 60 * 60000); }
+      if (!started) { add('unlock', x.ms); add('rescue', x.ms + 30 * 60000); }   // moment 11: missed push at START+30 (e.g. 19:00 -> 19:30)
     });
     // Friday teaser (summary) at 18:00, once in the window
     var fri = nextFriday(now, tz); if (fri > now && fri <= WIN) out.push({ type: 'fridayTeaser', fireAt: fri, instance: null, muscle: null });
@@ -175,12 +175,17 @@
   // rescue now ranks below them (moment 11 is ALSO delivered in-app by the missed-flow decision sheet, so losing its lock
   // push on a 4-push day is covered). postWorkout (J4, 21:00) is mutually exclusive with rescue in practice (done XOR not-started).
   var PRI = { unlock: 0, morning: 2, warmup: 3, postWorkout: 4, rescue: 5, eveningBefore: 6, fridayTeaser: 7, weeklyReview: 8, backup: 9 };
+  var CAP_EXEMPT = { rescue: 1 };   // the missed-workout push bypasses the 3/day cap (spec moment 11) — never dropped here
   function capPerDay(list, tz) {
     var byDay = {};
     list.forEach(function (n) { var k = W.ymdIn(new Date(n.fireAt), tz); (byDay[k] = byDay[k] || []).push(n); });
     var keep = [];
     var pri = function (t) { return PRI[t] == null ? 9 : PRI[t]; };
-    Object.keys(byDay).forEach(function (k) { byDay[k].sort(function (a, b) { return pri(a.type) - pri(b.type); }); keep = keep.concat(byDay[k].slice(0, 3)); });
+    Object.keys(byDay).forEach(function (k) {
+      var exempt = byDay[k].filter(function (n) { return CAP_EXEMPT[n.type]; });
+      var capped = byDay[k].filter(function (n) { return !CAP_EXEMPT[n.type]; }).sort(function (a, b) { return pri(a.type) - pri(b.type); }).slice(0, 3);
+      keep = keep.concat(exempt).concat(capped);
+    });
     return keep.sort(function (a, b) { return a.fireAt - b.fireAt; });
   }
   function brMuscle(o, r, now) { var d = dayOf(o, r, now); return d && d.exercises[0] ? W.muscleKey(d.exercises[0], o.catalog) : null; }

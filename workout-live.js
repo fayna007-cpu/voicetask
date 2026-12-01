@@ -125,7 +125,7 @@
   function resetIdle() { clearTimeout(idleT); if (ui.mode === 'live') idleT = setTimeout(longPause, 360000); }
   function longPause() {
     if (ui.mode !== 'live' || (state && state.rest && state.rest.endsAt > Date.now())) return;   // only when active, not resting
-    try { if (window.Notify) Notify.fire('long_pause', { type: 'workout', entity: { id: (ui.ctx && ui.ctx.routineId) || 'w', label: state && state.dayName }, voice: 'coach', level: 2, decision: true, title: 'המאמן · הפסקה ארוכה', body: (state && state.dayName ? state.dayName + '. ' : '') + 'עברו 6 דקות — להמשיך או לסיים?', actions: [{ label: 'המשך', primary: true }, { label: 'סיים אימון', action: function () { try { finishOpen(); } catch (_) { } } }] }); } catch (_) { }
+    try { if (window.Notify && (!window.nfMomentEnabled || nfMomentEnabled('long_pause'))) Notify.fire('long_pause', { type: 'workout', entity: { id: (ui.ctx && ui.ctx.routineId) || 'w', label: state && state.dayName }, voice: 'coach', level: 2, decision: true, title: 'המאמן · הפסקה ארוכה', body: (state && state.dayName ? state.dayName + '. ' : '') + 'עברו 6 דקות — להמשיך או לסיים?', actions: [{ label: 'המשך', primary: true }, { label: 'סיים אימון', action: function () { try { finishOpen(); } catch (_) { } } }] }); } catch (_) { }
   }
   var tomorrow = function () { return W.addDaysYmd(W.ymdIn(new Date()), 1); };
   function lastOf(label) { return W.lastTimeBefore(sessions(), label, tomorrow()); }
@@ -671,7 +671,7 @@
     sub.hidden = !sub.textContent;
     e.classList.add('on'); haptic();
     // V53 moment 7: route the PR through the envelope (ledger + center, green achievement) — the gold overlay stays the surface
-    try { var _pset = (info.set || '').replace(/[⁦-⁩]/g, ''); if (window.Notify) Notify.fire('pr', { type: 'workout', surfaced: true, trigger: 'green', level: 3, entity: { id: (ui.ctx && ui.ctx.routineId) || label, label: label }, stage: 'pr', title: 'שיא חדש · ' + label, body: _pset + (info.kind === 'e1rm' && info.deltaKg > 0 ? ', +' + num(info.deltaKg) + ' מהפעם הקודמת.' : '.') }); else inboxPR(label, _pset); } catch (_) { }
+    try { var _pset = (info.set || '').replace(/[⁦-⁩]/g, ''); if (window.Notify && (!window.nfMomentEnabled || nfMomentEnabled('pr'))) Notify.fire('pr', { type: 'workout', surfaced: true, trigger: 'green', level: 3, entity: { id: (ui.ctx && ui.ctx.routineId) || label, label: label }, stage: 'pr', title: 'שיא חדש · ' + label, body: _pset + (info.kind === 'e1rm' && info.deltaKg > 0 ? ', +' + num(info.deltaKg) + ' מהפעם הקודמת.' : '.') }); else inboxPR(label, _pset); } catch (_) { }
     try { if (!prM && window.WkMascot) prM = window.WkMascot.mount($('wkPrM'), { mode: 'fire' }); if (prM) prM.set('pr'); } catch (_) { }
     clearTimeout(prTimer); prTimer = setTimeout(hidePR, 3000);            // closes on tap OR after 3 s (both themes)
   }
@@ -1326,6 +1326,7 @@
   function restPushId() { var c = ui.ctx || {}; return 'wk_restend_' + (c.routineId || 'free') + '_' + (state ? state.startedAt : 0); }
   function restPushSchedule() {
     if (!state || !state.rest || ui.mode !== 'live' || state.test) return;   // never a real push for a test run
+    if (window.nfMomentEnabled && !nfMomentEnabled('rest_end')) return;      // fix5: Settings toggle for the rest-end backup push
     var ex = state.exercises[ui.view]; if (!ex) return;
     var ts = targets(ui.view), tg = ts[Math.min(ex.sets.length, ts.length - 1)];
     var plain = function (s) { return String(s).replace(/<[^>]+>/g, '').replace(/[⁦-⁩]/g, ''); };   // a push body is plain text, not in-app HTML
