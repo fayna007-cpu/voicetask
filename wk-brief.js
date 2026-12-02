@@ -131,7 +131,7 @@
 
   // the 48 h journey: fire times only (copy is filled by the caller). Max 3/day; quiet 22:00–07:00 dropped; none in test / off.
   function notifications(o, insts, now, tz) {
-    if (o.prefs && (o.prefs.testMode || o.prefs.off)) return [];
+    if (o.prefs && o.prefs.off) return [];   // ROOT CAUSE FIX: testMode must NOT suppress notifications for REAL instances (it is a simulated-session flag, scoped to the live test draft via state.test checks). Only `off` (workouts disabled) suppresses.
     var WIN = now + 2 * DAY, out = [];
     var localH = function (ms) { return +new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(new Date(ms)).slice(0, 2); };
     var at = function (ymd, h, m) { var d = new Date(ymd + 'T00:00:00'); return dateMs(ymd) + (h * 60 + (m || 0)) * 60000 - tzOffset(ymd, tz); };
