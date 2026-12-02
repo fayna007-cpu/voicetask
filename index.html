@@ -2532,6 +2532,11 @@ function buildSmartPushBatch(windowMs){
       const taskTime=new Date(t.datetime);
       queue('task_'+t.id,'📌 '+t.text,'⏰ '+fmt(taskTime),new Date(taskTime-mins*60000));
     }
+    // moment 16: EVERY timed task gets an AT-TIME event at its exact time (lock + banner, בוצע / דחה), mirroring routine "זה הזמן".
+    // Separate from the optional before-reminder above (task_, mins>0) and the follow-up below. nfEnrich maps stage 'primary'
+    // with ~0 minutes-before -> r_at_time + userSet (so it bypasses the cap, exactly like a user-set routine time).
+    { const taskTime=new Date(t.datetime);
+      queue('tat_'+t.id,'📌 '+t.text,fmt(taskTime),taskTime,{payload:{type:'task',id:String(t.id),stage:'primary'},actions:V2_DEFAULT_ACTIONS,requireInteraction:true}); }
     // Morning alert for task (if enabled per-task)
     if(t.morningAlert!==false){
       const taskTime=new Date(t.datetime);
