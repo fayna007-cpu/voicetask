@@ -85,7 +85,7 @@
         if (!ev.noCenter) recordCenter(ev);               // every event recorded once in the notification center
         var meta = { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock };
         // 'surfaced' events (PR, summary) are already shown by their own overlay — record ledger+center, no banner
-        if (ev.surfaced) return ledger.mark(id, 'shown', meta);
+        if (ev.surfaced) return ledger.mark(id, 'shown', Object.assign({ inApp: true }, meta));   // 2b/2c: achievements (PR/summary) are shown by their own overlay -> ledger+center, delivery tag "בפנים", never an outside push
         if (document.visibilityState !== 'visible') {   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
           // Part2-1: if this Alfred lock event lands in quiet hours (and can't bypass), the worker will drop it -> tag it so
           if (base.channelLock && ev.alfred && !ev.userSet && !ev.quietBypass && inQuiet(new Date())) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'quiet' }, meta));
@@ -114,6 +114,7 @@
   function recordCenter(ev) {
     try {
       if (!root.WkInbox || !WkInbox.add) return;
+      if (ev.entity && String(ev.entity.id).indexOf('__demo__') >= 0) return;   // 2d: sample-button events never persist in the center / never count as unread (the banner/sheet still shows)
       var cat = ev.type === 'workout' ? 'אימון' : ev.type === 'routine' ? 'שגרה' : 'משימה';
       // id matches the SW inbox-write format (type_id_stage) so a push and the in-app record dedup to ONE center item
       var cid = (ev.type || 'nf') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.stage || '');

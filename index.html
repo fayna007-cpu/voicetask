@@ -5564,7 +5564,12 @@ function nfFact(n){   // ONE emoji-free data fact for the S8 body, from the live
 }
 function nfMinsBefore(n){ try{ var ev=nfEventMs(n.payload||{}),fa=+new Date(n.fireAt); if(ev&&ev>fa)return Math.round((ev-fa)/60000); }catch(_){} return 0; }   // real minutes to the event start
 function nfEnrich(n){
-  try{ var p=n.payload||{}; if(!p.type)return n; var s=p.stage||''; n.channelLock=true;
+  try{ var p=n.payload||{};
+    if(!p.type){   // 2a: no-payload producers (built inside buildSmartPushBatch, which must not be edited) get S8'd HERE — no emoji, "אלפרד ·"
+      if(window.Notify&&Notify.s8&&/^evening_/.test(n.id||'')){ var _f=Notify.s8('assistant','תכנון ערב',Notify.strip(n.body||'')); n.title=_f.title; n.body=_f.body; }
+      return n;
+    }
+    var s=p.stage||''; n.channelLock=true;
     n.payload=Object.assign({},p,{eventId:n.id,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
     if(p.type==='workout'){ n.alfred=true;
       if(s==='restEnd'){n.moment='rest_end';n.level=1;}
