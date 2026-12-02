@@ -86,7 +86,11 @@
         var meta = { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock };
         // 'surfaced' events (PR, summary) are already shown by their own overlay — record ledger+center, no banner
         if (ev.surfaced) return ledger.mark(id, 'shown', meta);
-        if (document.visibilityState !== 'visible') return ledger.mark(id, 'scheduled', meta);   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
+        if (document.visibilityState !== 'visible') {   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
+          // Part2-1: if this Alfred lock event lands in quiet hours (and can't bypass), the worker will drop it -> tag it so
+          if (base.channelLock && ev.alfred && !ev.userSet && !ev.quietBypass && inQuiet(new Date())) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'quiet' }, meta));
+          return ledger.mark(id, 'scheduled', meta);
+        }
         // stage D: Alfred-initiated events obey the daily caps + quiet hours (user-set bypasses). A suppressed event
         // is STILL in the notification center, just not surfaced as a banner / on the lock screen.
         return ledger.list().then(function (list) {

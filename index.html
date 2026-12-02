@@ -2513,7 +2513,7 @@ function buildSmartPushBatch(windowMs){
     let rc=0;routines.filter(r=>r.enabled).forEach(r=>{[0,1].forEach(wo=>{(generateWeekSlots(r,wo)||[]).forEach(iso=>{const sd=new Date(iso);if(sd>=dayS&&sd<=dayE)rc++;});});});
     // R1: no payload here (no nfEnrich chokepoint) -> build S8 at source (no emoji, "אלפרד · …")
     const _mb=tc+rc>0?`${tc} משימות, ${rc} שגרות`:'אין פריטים מתוכננים';
-    const _ms=window.Notify&&Notify.s8?Notify.s8('assistant',off===0?'סיכום הבוקר':'מחר',_mb):{title:'אלפרד · סיכום הבוקר',body:_mb};
+    const _ms=window.Notify&&Notify.s8?Notify.s8('assistant','סיכום הבוקר',_mb):{title:'אלפרד · סיכום הבוקר',body:_mb};   // Part3-4: each briefing fires on its OWN morning -> always "סיכום הבוקר" (never "מחר" by send time)
     queue('morning_'+ds,_ms.title,_ms.body,fire);
   });
   // Task reminders — per-task override OR global setting
@@ -2767,20 +2767,30 @@ async function fetchCalendarNotifs(){
     try{(routines||[]).forEach(r=>Object.values(r.scheduledWeeks||{}).forEach(arr=>(arr||[]).forEach(it=>{const e=it&&typeof it==='object'?it.eventId:null;if(e)appEv.add(String(e));})));}catch(_){}
     try{(tasks||[]).forEach(t=>{if(t.calendarEventId)appEv.add(String(t.calendarEventId));});}catch(_){}
     try{(bills||[]).forEach(b=>{if(b.calendarEventId)appEv.add(String(b.calendarEventId));if(b.deadlineEventId)appEv.add(String(b.deadlineEventId));});}catch(_){}
-    const notifs=[];
+    // Part3-1 fallback: the real workout event's id is often NOT in scheduledWeeks (title "אימון שגרה שבועי, 18:00", no stored id).
+    // Build {name,startMs} from every routine/task instance so we can skip a calendar event that matches by TITLE + start ±5 min.
+    const appInst=[];
+    try{(routines||[]).forEach(r=>{const nm=String(r.name||r.text||'').trim();if(!nm)return;(liveRoutineInstances(r)||[]).forEach(i=>{if(i&&i.dt)appInst.push({nm,ms:+new Date(i.dt)});});});}catch(_){}
+    try{(tasks||[]).forEach(t=>{if(t.datetime&&t.text)appInst.push({nm:String(t.text).trim(),ms:+new Date(t.datetime)});});}catch(_){}
+    const matchesApp=(summary,startMs)=>{const s=String(summary||'').trim();return appInst.some(a=>a.nm&&(s===a.nm||s.indexOf(a.nm)>=0||a.nm.indexOf(s)>=0)&&Math.abs(a.ms-startMs)<=5*60000);};
+    const s8=(label,fact)=>window.Notify&&Notify.s8?Notify.s8('assistant',label,fact):{title:'אלפרד · '+label,body:fact};
+    const hhmm=d=>d.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
+    const notifs=[]; const byDay={};   // Part3-2: collect per day for ONE morning summary
     items.forEach(ev=>{
       if(!ev.start?.dateTime)return;// skip all-day
       if(ev.id&&appEv.has(String(ev.id)))return;   // app-owned -> the envelope already covers it (no gcal duplicate)
       if(ev.extendedProperties&&ev.extendedProperties.private&&Object.keys(ev.extendedProperties.private).some(k=>/^vt_/.test(k)))return;   // belt-and-suspenders: app marker
       const start=new Date(ev.start.dateTime);if(start<now)return;
+      if(matchesApp(ev.summary,+start))return;   // Part3-1: title + start ±5min matches an Alfred instance -> skip (no gcal duplicate of the workout/routine/task)
       const name=ev.summary||'אירוע';
-      const timeLbl=start.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
       const morningFire=new Date(start);morningFire.setHours(mh,mm,0,0);
-      // R1: gcal pushes carry no payload (no nfEnrich chokepoint), so build S8 text here directly — no notifCtx, no emoji, no "היום בשעה …"
-      const s8=(label,fact)=>window.Notify&&Notify.s8?Notify.s8('assistant',label,fact):{title:'אלפרד · '+label,body:fact};
-      if(morningFire>now){const f=s8('ביומן היום',name+', '+timeLbl);notifs.push({id:'gcal_m_'+ev.id,title:f.title,body:f.body,fireAt:morningFire.toISOString(),_cal:true});}
-      if(reminderMins>0){const pre=new Date(start-reminderMins*60e3);if(pre>now){const f=s8('עוד מעט',name+', '+timeLbl);notifs.push({id:'gcal_p_'+ev.id,title:f.title,body:f.body,fireAt:pre.toISOString(),_cal:true});}}
+      if(morningFire>now){const ds=start.getFullYear()+'-'+(start.getMonth()+1)+'-'+start.getDate();(byDay[ds]=byDay[ds]||[]).push({start,name,mf:morningFire});}
+      if(reminderMins>0){const pre=new Date(start-reminderMins*60e3);if(pre>now){const f=s8('עוד מעט',name+', '+hhmm(start));notifs.push({id:'gcal_p_'+ev.id,title:f.title,body:f.body,fireAt:pre.toISOString(),_cal:true});}}
     });
+    // Part3-2: ONE morning "ביומן היום" per day — "N אירועים, הראשון ב-HH:MM" (or the single event's name+time)
+    Object.keys(byDay).forEach(ds=>{const evs=byDay[ds].sort((a,b)=>a.start-b.start);const first=evs[0];
+      const f=s8('ביומן היום',evs.length>1?(evs.length+' אירועים, הראשון ב-'+hhmm(first.start)):(first.name+', '+hhmm(first.start)));
+      notifs.push({id:'gcal_m_'+ds,title:f.title,body:f.body,fireAt:first.mf.toISOString(),_cal:true});});
     return notifs;
   }catch(e){console.warn('fetchCalendarNotifs:',e);return[];}
 }
@@ -3037,8 +3047,10 @@ function nfSendExample(moment,channel){
   const label=nfS8Label(m.inm), f=Notify.s8(m.voice,label,m.fact), eventId='demo_'+moment+'_'+Date.now();
   if(channel==='out'||channel==='both') _nfPushNow(m.type,m.stage,f.title,f.body,(m.level>=3||!!m.warn),!!m.act,eventId,m.inm);
   if(channel==='in'||channel==='both'){
+    try{ if(document.getElementById('settingsSheet')&&document.getElementById('settingsSheet').classList.contains('on'))closeSettings(); }catch(_){}   // Part3-5: close Settings so the banner (z-index below the sheet) is visible
     if(m.missed){ try{ nfMissedSheet([{kind:'workout',routineId:'__demo__',dateStr:new Date(Date.now()-90*60000).toISOString(),text:'גב וכתפיים',datetime:Date.now()-90*60000,duration:52}]); }catch(_){} }
-    else { try{ Notify.fire(m.inm,{type:m.type,voice:m.voice,level:m.level,trigger:m.warn?'warn':undefined,entity:{id:'__demo__',label:label},time:'demo'+Date.now(),title:f.title,body:f.body,deepLink:m.type==='workout'?'workout':null}); }catch(_){} }
+    else { try{ Notify.fire(m.inm,{type:m.type,voice:m.voice,level:m.level,userSet:true,trigger:m.warn?'warn':undefined,entity:{id:'__demo__',label:label},time:'demo'+Date.now(),title:f.title,body:f.body,deepLink:m.type==='workout'?'workout':null}); }catch(_){} }   // userSet:true -> a sample bypasses the daily cap so it always renders
+    try{ toast('דוגמה הוצגה — '+label); }catch(_){}
   }
   try{toast('נשלח — '+label+(channel==='in'?' (בפנים)':channel==='out'?' (בחוץ)':''));}catch(_){}
 }
@@ -4812,6 +4824,7 @@ async function createCalendarEvent(routine,dateTimeStr){
     description:desc,
     start:{dateTime:start.toISOString(),timeZone:tz},
     end:{dateTime:end.toISOString(),timeZone:tz},
+    extendedProperties:{private:{vt_instance:String(routine.id)+'__'+new Date(dateTimeStr).toISOString(),vt_routine_id:String(routine.id)}},   // SYSTEMIC #1: instance id on the event -> calendar notifications skip by it
     reminders:{useDefault:false,overrides:routine.reminder>0?[{method:'popup',minutes:+routine.reminder}]:[]}
   };
   try{
@@ -4828,7 +4841,7 @@ async function updateCalendarEventTime(eventId,routine,newDt){
   const start=new Date(newDt),end=new Date(start.getTime()+(routine.duration||60)*60000);
   const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
   try{const res=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events/'+encodeURIComponent(eventId),
-    {method:'PATCH',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({start:{dateTime:start.toISOString(),timeZone:tz},end:{dateTime:end.toISOString(),timeZone:tz}})});
+    {method:'PATCH',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({start:{dateTime:start.toISOString(),timeZone:tz},end:{dateTime:end.toISOString(),timeZone:tz},extendedProperties:{private:{vt_instance:String(routine.id)+'__'+start.toISOString(),vt_routine_id:String(routine.id)}}})});   // SYSTEMIC #1: keep the instance id on move
     if(!res.ok)return null;return await res.json();}catch(_){return null;}
 }
 
