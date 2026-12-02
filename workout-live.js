@@ -1441,11 +1441,20 @@
     // appear/complete/skip inside the 1500ms window; a purely time-based cache returned a stale brief with
     // instance=null, so the home never applied the .wk-hero big-treatment even when b.instance.dt matched. The
     // signature below (instances + draft) invalidates the cache the moment the set changes.
+    // INSTANCE-DRIVEN (item 2): WkBrief iterates the app's canonical instance list (getRoutineInstances — moved + make-up
+    // included, skipped excluded), NOT its own re-derivation, so a moved instance can never be lost between the two paths.
     var insts = [];
     try {
-      allRoutines().filter(function (r) { return r.enabled !== false && r.kind === 'workout'; }).forEach(function (r) {
-        (window.listRoutineInstances ? window.listRoutineInstances(r) : []).forEach(function (i) { insts.push({ routineId: String(r.id), dt: i.dt, completed: i.completed, skipped: i.skipped }); });
-      });
+      if (window.getRoutineInstances) {
+        window.getRoutineInstances().forEach(function (i) {
+          var r = allRoutines().filter(function (x) { return String(x.id) === String(i.routineId) && x.kind === 'workout' && x.enabled !== false; })[0];
+          if (r) insts.push({ routineId: String(i.routineId), dt: i.dateStr || i.datetime, completed: !!i.completed, skipped: false });
+        });
+      } else {
+        allRoutines().filter(function (r) { return r.enabled !== false && r.kind === 'workout'; }).forEach(function (r) {
+          (window.listRoutineInstances ? window.listRoutineInstances(r) : []).forEach(function (i) { insts.push({ routineId: String(r.id), dt: i.dt, completed: i.completed, skipped: i.skipped }); });
+        });
+      }
     } catch (_) { }
     var dft = readDraft();
     var sig = insts.map(function (i) { return i.routineId + '@' + i.dt + (i.completed ? 'c' : '') + (i.skipped ? 's' : ''); }).join(',') + '|' + (dft ? (String(dft.s && dft.s.routineId) + '@' + (dft.s && dft.s.dateStr) + (dft.s && dft.s.test ? 't' : '')) : '-');

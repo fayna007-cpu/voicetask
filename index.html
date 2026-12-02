@@ -2547,7 +2547,7 @@ function buildSmartPushBatch(windowMs){
       const taskTime=new Date(t.datetime);
       const fupAt=new Date(taskTime.getTime()+followupMins*60000);
       queue('fup_task_'+t.id,rndFup(),(t.text||'').slice(0,80)+' — בוצע?',fupAt,
-        {actions:FOLLOWUP_ACTIONS,payload:{type:'task',id:String(t.id)},requireInteraction:true});
+        {actions:FOLLOWUP_ACTIONS,payload:{type:'task',id:String(t.id),stage:'followup'},requireInteraction:true});   // item4: stage so nfEnrich routes to r_after ("איך הלך?"), not r_at_time
     }
   });
   // Overdue alerts
@@ -2577,7 +2577,7 @@ function buildSmartPushBatch(windowMs){
         const fupMins=s.routines.followupMins||20;
         const fupAt=new Date(slot.getTime()+fupMins*60000);
         queue('fup_r_'+r.id+'_'+ds,rndFup(),name+' — בוצע?',fupAt,
-          {actions:FOLLOWUP_ACTIONS,payload:{type:'routine',id:r.id+'__'+iso},requireInteraction:true});
+          {actions:FOLLOWUP_ACTIONS,payload:{type:'routine',id:r.id+'__'+iso,stage:'followup'},requireInteraction:true});   // item4: stage -> r_after
       }
     });});
   });
@@ -3144,7 +3144,21 @@ function nfDiagJourney(){
     L.push('מסע לפי שלב:');
     STG.forEach(([name,ms])=>{ const hit=mine.find(n=>Math.abs(+new Date(n.fireAt)-ms)<60000); if(hit){window.__nfDiagIds.push(hit.id);L.push('  '+hm2(ms)+' '+name+' → נפלט (לוח+באטש)');}
       else { let why=ms<now?'עבר (ms<now)':(ms>now+14*86400000?'מחוץ לחלון 14 יום':'לא נוצר — בדוק WkBrief/תנאי'); L.push('  '+hm2(ms)+' '+name+' → נשמט: '+why); } });
-    if(!mine.length)L.push('⚠ 0 אירועים — לרוב resolves=NO גרם ל-early-return (תוקן); או cfg.on=false');
+    if(!mine.length)L.push('⚠ 0 אירועים');
+    // RAW WkBrief.compute for THIS routine (ground truth: what the generator actually iterates + returns)
+    try{
+      const rawInst=[]; (window.listRoutineInstances?listRoutineInstances(r):[]).forEach(i=>rawInst.push({routineId:String(r.id),dt:i.dt,completed:i.completed,skipped:i.skipped}));
+      const gi=(window.getRoutineInstances?getRoutineInstances():[]).filter(x=>String(x.routineId)===String(r.id)).map(x=>x.dateStr||x.datetime);
+      L.push('listRoutineInstances: '+rawInst.length+' | getRoutineInstances: '+gi.length);
+      L.push('  מופעים: '+rawInst.map(i=>String(i.dt).slice(5,16)+(i.skipped?'·skip':'')+(i.completed?'·done':'')).join(', '));
+      const nc=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
+      const o={enabled:true,routines:[r],programs:JSON.parse(localStorage.getItem('vt_wk_programs')||'null'),sessions:JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'),catalog:null,draft:null,prefs:{},instances:(window.getRoutineInstances?getRoutineInstances().filter(x=>String(x.routineId)===String(r.id)).map(x=>({routineId:String(r.id),dt:x.dateStr||x.datetime,completed:!!x.completed,skipped:false})):rawInst),tz:(window.W&&W.TZ)||'Asia/Jerusalem',notif:{evening:nc.evening,morning:nc.morning,post:nc.post,review:nc.review,backup:nc.backup,warmup:nc.warmup}};
+      const b=window.WkBrief?WkBrief.compute(o,now):null;
+      const nn=(b&&b.notifications)||[];
+      L.push('WkBrief.compute → '+nn.length+' אירועים'+(nn.length?': '+nn.map(n=>n.type+'@'+new Date(n.fireAt).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'})).join(', '):' ⚠ ריק'));
+      if(!nn.length){ const future=o.instances.filter(i=>+new Date(i.dt)>now-6*3600000); L.push('  סיבה אפשרית: instances='+o.instances.length+' future='+future.length+(future.length?' → בדוק WIN(יומיים)/started/completed':' → אין מופע עתידי')); }
+      window.__nfDiagR=r.id;
+    }catch(e){L.push('raw compute חריגה: '+(e&&e.message));}
   }
   try{var cfg=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():null; if(cfg)L.push('— cfg.on='+cfg.on+' · warmup='+cfg.warmup);}catch(_){}
   try{ if(window.__nfErr)L.push('⚠ חריגה אחרונה: '+window.__nfErr.where+' — '+window.__nfErr.msg); }catch(_){}
@@ -3152,10 +3166,29 @@ function nfDiagJourney(){
   return L.join('\n');
 }
 function hm2(ms){try{return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false})+' '+new Date(ms).toLocaleDateString('he-IL',{day:'numeric',month:'numeric'});}catch(_){return '';}}
-function nfShowDiag(){ try{var t=nfDiagJourney(),d=document.getElementById('nfDiag'); if(!d){d=document.createElement('div');d.id='nfDiag';d.setAttribute('dir','rtl');d.style.cssText='position:fixed;inset:8% 6%;z-index:99999;background:#111;color:#eee;border:1px solid #555;border-radius:14px;padding:16px;overflow:auto;font:12px/1.55 monospace;white-space:pre-wrap;box-shadow:0 10px 40px rgba(0,0,0,.6)';d.onclick=function(){d.remove();};document.body.appendChild(d);} d.textContent=t+'\n\n(הקש לסגירה)';
-  // append per-id ledger/cancel state (async)
-  try{ var ids=window.__nfDiagIds||[]; if(ids.length&&window.Notify&&Notify.ledger){ Promise.all(ids.map(function(id){return Notify.ledger.get(id).then(function(r){return id.slice(0,22)+' → '+(r?(r.state+(r.suppressed?'/suppressed('+(r.suppressReason||'')+')':'')):'(אין רשומה — לא נשלח/בוטל)');}).catch(function(){return id+' → err';});})).then(function(rows){ d.textContent=t+'\n\nledger:\n'+rows.join('\n')+'\n\n(הקש לסגירה)'; }); } }catch(_){}
+function nfShowDiag(){ try{var t=nfDiagJourney(),d=document.getElementById('nfDiag'); if(!d){d=document.createElement('div');d.id='nfDiag';d.setAttribute('dir','rtl');d.style.cssText='position:fixed;inset:6% 5%;z-index:99999;background:#111;color:#eee;border:1px solid #555;border-radius:14px;padding:14px;overflow:auto;font:12px/1.55 monospace;box-shadow:0 10px 40px rgba(0,0,0,.6)';document.body.appendChild(d);}
+  const render=body=>{ d.innerHTML=''; var bar=document.createElement('div');bar.style.cssText='display:flex;gap:8px;margin-bottom:10px;position:sticky;top:0';
+    var cp=document.createElement('button');cp.textContent='העתק מבנה';cp.style.cssText='background:#D4B06A;color:#1A1405;border:none;border-radius:8px;padding:6px 12px;font:bold 12px sans-serif';cp.onclick=function(ev){ev.stopPropagation();nfCopyStruct(window.__nfDiagR);};
+    var cl=document.createElement('button');cl.textContent='סגור';cl.style.cssText='background:#333;color:#eee;border:1px solid #555;border-radius:8px;padding:6px 12px;font:12px sans-serif';cl.onclick=function(){d.remove();};
+    bar.appendChild(cp);bar.appendChild(cl);d.appendChild(bar); var pre=document.createElement('pre');pre.style.cssText='white-space:pre-wrap;margin:0';pre.textContent=body;d.appendChild(pre); };
+  render(t);
+  try{ var ids=window.__nfDiagIds||[]; if(ids.length&&window.Notify&&Notify.ledger){ Promise.all(ids.map(function(id){return Notify.ledger.get(id).then(function(r){return id.slice(0,22)+' → '+(r?(r.state+(r.suppressed?'/suppressed('+(r.suppressReason||'')+')':'')):'(אין רשומה — לא נשלח/בוטל)');}).catch(function(){return id+' → err';});})).then(function(rows){ render(t+'\n\nledger:\n'+rows.join('\n')); }); } }catch(_){}
 }catch(e){try{toast('diag: '+(e&&e.message));}catch(_){}} }
+function nfShowText(t){ try{var p=document.createElement('textarea');p.value=t;p.setAttribute('readonly','');p.style.cssText='position:fixed;inset:10%;z-index:100001;font:11px monospace;padding:10px';p.onclick=function(){p.select();};document.body.appendChild(p);p.focus();p.select();}catch(_){} }
+function nfCopyStruct(rid){
+  try{ const r=(routines||[]).find(x=>String(x.id)===String(rid)); if(!r){toast('לא נמצא');return;}
+    const ps=JSON.parse(localStorage.getItem('vt_wk_programs')||'null'); const parr=ps&&ps.programs?ps.programs:(Array.isArray(ps)?ps:[]);
+    const struct={ id:String(r.id).slice(0,6), kind:r.kind||'regular', programId:r.programId?'set':'none', programResolves:!!(r.programId&&parr.some(p=>String(p.id)===String(r.programId))),
+      enabled:r.enabled!==false, scheduleMode:r.scheduleMode||null, timesPerWeek:r.timesPerWeek||null, preferredDays:r.preferredDays||null, specificTime:r.specificTime||null, wkUnlockMin:r.wkUnlockMin,
+      completedDates:(r.completedDates||[]).map(d=>String(d).slice(0,16)), skippedDates:(r.skippedDates||[]).map(d=>String(d).slice(0,16)), scheduledWeeks:{},
+      instances:(window.listRoutineInstances?listRoutineInstances(r):[]).map(i=>({dt:String(i.dt).slice(0,16),completed:!!i.completed,skipped:!!i.skipped,hasEventId:!!i.eventId})) };
+    Object.keys(r.scheduledWeeks||{}).forEach(wk=>{ struct.scheduledWeeks[wk]=(r.scheduledWeeks[wk]||[]).map(it=>({dt:String(typeof it==='string'?it:(it&&it.dt)).slice(0,16),hasEventId:!!(it&&it.eventId)})); });
+    const json=JSON.stringify(struct,null,1);
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(json).then(()=>toast('מבנה הועתק ללוח')).catch(()=>nfShowText(json));}
+    else nfShowText(json);
+  }catch(e){toast('copy err: '+(e&&e.message));}
+}
+window.nfCopyStruct=nfCopyStruct;
 window.nfDiagJourney=nfDiagJourney; window.nfShowDiag=nfShowDiag;
 try{ if(window.Notify){ Notify.pref=nfPref; Notify.momentEnabled=nfMomentEnabled; } }catch(_){}
 window.nfPref=nfPref; window.nfSetWarmup=nfSetWarmup; window.nfMomentEnabled=nfMomentEnabled; window.nfMomentToggle=nfMomentToggle;
