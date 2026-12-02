@@ -75,6 +75,16 @@
     function catLabel(c) { c = heCat(c); var workout = c === 'אימון'; return '<span class="wk-nc-cat ' + (workout ? 'wk-nc-cat-w' : 'wk-nc-cat-t') + '"><span class="wk-nc-cat-ic">' + (workout ? ICO.dumbbell : ICO.check) + '</span>' + esc(c) + '</span>'; }
 
     var STATUS = { scheduled: 'נקבע', sent: 'נשלח', shown: 'התקבל', opened: 'נפתח', missed: 'נפספס' };   // S7 delivery-ledger status line
+    // Part2-1: delivery TAG derived from the ledger row — how the event reached (or did not reach) the user, outside the app
+    function delivTag(r) {
+      if (!r) return '';
+      if (r.inApp && r.outside) return 'באנר + התראה';
+      if (r.inApp) return 'באנר';
+      if (r.outside || r.state === 'shown') return 'התראה';
+      if (r.suppressReason === 'cap') return 'ללא התראה חיצונית (תקרה יומית)';
+      if (r.suppressReason === 'quiet') return 'ללא התראה חיצונית (שעות שקט)';
+      return '';
+    }
     function card(it) {
       var missed = /פספסת|באיחור/.test(it.title || '') || /היה ב-/.test(it.body || '');   // S7: missed items get a 3px warn side marker
       return '<div class="wk-nc-card' + (it.read ? '' : ' unread') + (missed ? ' wk-nc-missed' : '') + '" data-id="' + esc(it.id) + '" data-link="' + esc(it.deepLink || '') + '">'
@@ -102,7 +112,7 @@
       html += '</div>';
       el.innerHTML = html;
       // S7: fill each item's delivery-ledger status line from Notify.ledger (async; absent = blank)
-      try { if (root.Notify && Notify.ledger) el.querySelectorAll('.wk-nc-status').forEach(function (s) { Notify.ledger.get(s.getAttribute('data-sid')).then(function (r) { if (r && r.state && STATUS[r.state]) s.textContent = STATUS[r.state] + (r.suppressed ? ' · הושתק' : ''); }).catch(function () { }); }); } catch (_) { }
+      try { if (root.Notify && Notify.ledger) el.querySelectorAll('.wk-nc-status').forEach(function (s) { Notify.ledger.get(s.getAttribute('data-sid')).then(function (r) { if (r && r.state && STATUS[r.state]) { var tg = delivTag(r); s.textContent = STATUS[r.state] + (tg ? ' · ' + tg : ''); } }).catch(function () { }); }); } catch (_) { }
     }
     function openCenter() {
       var el = document.getElementById('wkInbox'); if (!el) { el = document.createElement('div'); el.id = 'wkInbox'; el.className = 'wk-nc'; el.setAttribute('dir', 'rtl'); el.setAttribute('role', 'dialog'); document.body.appendChild(el); }

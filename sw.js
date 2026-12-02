@@ -235,7 +235,7 @@ self.addEventListener('push', e => {
       // fix6/decision4: category = the TAB KEY (workout/routine/task), preferring the worker-sent payload.category;
       // write BOTH the center item (WkInbox) AND the Notify ledger row so the tab filter + status line are correct.
       try{if(!swallow&&self.WkInbox&&self.WkInbox.add){const cat=(payload&&payload.category)||(payload&&payload.type)||'אחר';const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,eventId:(payload&&payload.eventId)||null,test:/בדיקה/.test(data.body||'')});}}catch(_){}
-      try{const lid=(payload&&payload.eventId)||(payload&&payload.type&&payload.id!=null?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):null);if(!swallow&&lid)await _swLedgerShown(lid,{type:(payload&&payload.type)||null,moment:(payload&&payload.moment)||null,title:data.title||'',body:data.body||''});}catch(_){}
+      try{const lid=(payload&&payload.eventId)||(payload&&payload.type&&payload.id!=null?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):null);if(!swallow&&lid)await _swLedgerShown(lid,{type:(payload&&payload.type)||null,moment:(payload&&payload.moment)||null,title:data.title||'',body:data.body||'',outside:true});}catch(_){}
     })();
     if(!swallow){ try{await self.registration.showNotification(data.title,opts);}catch(_){} }   // the guaranteed pop
     // V53 (F): set the app badge from the SW on each shown push (count of currently-shown system notifications);

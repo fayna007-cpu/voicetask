@@ -98,8 +98,8 @@
           // Quiet hours (22:00-07:00), the 3/day lock cap and PRI priority govern LOCK-SCREEN pushes only and
           // are enforced in the worker (passed in the schedule payload), never on the visible in-app path.
           var capped = ev.alfred && (ev.level === 2 ? capReached(list, 2, 'l2') : ev.level === 3 ? capReached(list, 3, 'l3') : false);
-          if (capped) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true }, meta));
-          return surface(ev).then(function () { closeOutside(ev); return ledger.mark(id, 'shown', meta); });   // B1: in-app shown -> close the matching outside notification by tag
+          if (capped) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'cap' }, meta));   // Part2-1 tag: "ללא התראה חיצונית (תקרה יומית)"
+          return surface(ev).then(function () { closeOutside(ev); return ledger.mark(id, 'shown', Object.assign({ inApp: true }, meta)); });   // Part2-1: in-app banner shown -> tag "באנר"; B1: close the matching outside notification
         });
       });
     }).then(function () { return true; });
