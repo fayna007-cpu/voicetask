@@ -1697,18 +1697,21 @@
   }
   // the filled push entries for the next window: {id,title,body,fireAt(ISO),payload}. The push server never sees this data.
   function notifs(now, winMs) {
-    now = now || Date.now(); var cfg = readNotif(); if (!cfg.on || !enabled()) return [];
-    var b = homeBrief(); if (!b || !b.notifications.length) return [];
+    now = now || Date.now(); var cfg = readNotif(); var TR = []; try { root.__nfNotifTrace = TR; } catch (_) { }   // hand-off reason trace for the diagnostic
+    if (!cfg.on || !enabled()) { TR.push('* drop: ' + (!cfg.on ? 'cfg.on=false' : 'enabled=false')); return []; }
+    var b = homeBrief(); if (!b || !b.notifications.length) { TR.push('* drop: homeBrief notifications=' + ((b && b.notifications && b.notifications.length) || 0)); return []; }
+    TR.push('WkBrief=' + b.notifications.length + (cfg.muteDay ? ' muteDay=' + cfg.muteDay : ''));
     var tz = W.TZ, out = [];
     b.notifications.forEach(function (n) {
-      if (n.fireAt <= now || (winMs && n.fireAt > now + winMs) || cfg.types[n.type] === false) return;
-      if (cfg.muteDay && W.ymdIn(new Date(n.fireAt)) === cfg.muteDay) return;   // "השתק את היום" silences the rest of that day
-      var ck = n.type === 'timetogo' ? 'unlock' : n.type;   // D: 'timetogo' (at start) reuses the existing 'unlock' copy for its body; nfEnrich sets the final S8 title ("הגיע הזמן")
+      if (n.fireAt <= now) { TR.push(n.type + ' drop: past'); return; }
+      if (winMs && n.fireAt > now + winMs) { TR.push(n.type + ' drop: >window'); return; }
+      if (cfg.types[n.type] === false) { TR.push(n.type + ' drop: type-off'); return; }   // old workout-notif per-stage toggle
+      if (cfg.muteDay && W.ymdIn(new Date(n.fireAt)) === cfg.muteDay) { TR.push(n.type + ' drop: muteDay'); return; }
+      var ck = n.type === 'timetogo' ? 'unlock' : n.type;   // D: 'timetogo' reuses 'unlock' copy; nfEnrich sets the final S8 title
       var vars = notifVars(b, n, tz), ds = n.instance ? n.instance.dt : n.type, seed = n.type + '|' + ds;
       var title = fillNotify(ck, 'title', vars, seed), body = fillNotify(ck, 'body', vars, seed);
-      if (!title && !body) return;
+      if (!title && !body) { title = '·'; TR.push(n.type + ' no-copy -> generic fallback (nfEnrich reformats)'); } else TR.push(n.type + ' OK');   // item2: NEVER silent-drop an unmapped stage
       var rid = n.instance ? n.instance.routineId : '', id = 'wk_' + n.type + '_' + rid + '_' + ds;
-      // deep-link target: an instance -> the ready screen; weeklyReview -> insights; backup -> the export (B3/B4)
       var pid = n.instance ? rid + '__' + ds : (n.type === 'weeklyReview' ? 'insights' : n.type === 'backup' ? 'backup' : '');
       out.push({ id: id, title: title, body: body, fireAt: new Date(n.fireAt).toISOString(),
         payload: { type: 'workout', id: pid, stage: n.type, warm: n.type === 'warmup' } });
