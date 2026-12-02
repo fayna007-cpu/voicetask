@@ -270,7 +270,8 @@
     r_now_card: { type: 'task', level: 2, voice: 'assistant', homeCard: true, channels: ['home'] },
     r_one_today: { type: 'task', level: 1, voice: 'assistant', channels: ['home'] },
     r_miss: { type: 'task', level: 2, voice: 'assistant', trigger: 'warn', channels: ['lock', 'banner'] },
-    r_day_summary: { type: 'task', level: 1, voice: 'assistant', channels: ['lock', 'home'] }
+    r_day_summary: { type: 'task', level: 1, voice: 'assistant', channels: ['lock', 'home'] },
+    r_after: { type: 'task', level: 1, voice: 'assistant', channels: ['lock'] }
   };
   // merge a moment's defaults into an event before dispatch
   function fire(moment, ev) { var m = MOMENTS[moment] || {}; return notify(Object.assign({ moment: moment }, m, ev)); }
