@@ -3154,7 +3154,9 @@ function nfDiagJourney(){
       L.push('listRoutineInstances: '+rawInst.length+' | getRoutineInstances: '+gi.length);
       L.push('  מופעים: '+rawInst.map(i=>String(i.dt).slice(5,16)+(i.skipped?'·skip':'')+(i.completed?'·done':'')).join(', '));
       const nc=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
-      const o={enabled:true,routines:[r],programs:JSON.parse(localStorage.getItem('vt_wk_programs')||'null'),sessions:JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'),catalog:null,draft:null,prefs:{},instances:(window.getRoutineInstances?getRoutineInstances().filter(x=>String(x.routineId)===String(r.id)).map(x=>({routineId:String(r.id),dt:x.dateStr||x.datetime,completed:!!x.completed,skipped:false})):rawInst),tz:(window.W&&W.TZ)||'Asia/Jerusalem',notif:{evening:nc.evening,morning:nc.morning,post:nc.post,review:nc.review,backup:nc.backup,warmup:nc.warmup}};
+      const _prefs=(function(){try{return JSON.parse(localStorage.getItem('vt_wk_prefs')||'{}')||{};}catch(_){return {};}})();
+      L.push('prefs.off='+(!!_prefs.off)+' · prefs.testMode='+(!!_prefs.testMode)+(( _prefs.off||_prefs.testMode)?' ⚠ notifications() מחזיר ריק!':''));
+      const o={enabled:true,routines:[r],programs:JSON.parse(localStorage.getItem('vt_wk_programs')||'null'),sessions:JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'),catalog:null,draft:null,prefs:_prefs,instances:(window.getRoutineInstances?getRoutineInstances().filter(x=>String(x.routineId)===String(r.id)).map(x=>({routineId:String(r.id),dt:x.dateStr||x.datetime,completed:!!x.completed,skipped:false})):rawInst),tz:(window.W&&W.TZ)||'Asia/Jerusalem',notif:{evening:nc.evening,morning:nc.morning,post:nc.post,review:nc.review,backup:nc.backup,warmup:nc.warmup}};
       const b=window.WkBrief?WkBrief.compute(o,now):null;
       const nn=(b&&b.notifications)||[];
       L.push('WkBrief.compute → '+nn.length+' אירועים'+(nn.length?': '+nn.map(n=>n.type+'@'+new Date(n.fireAt).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'})).join(', '):' ⚠ ריק'));
