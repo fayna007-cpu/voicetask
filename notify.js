@@ -235,7 +235,8 @@
     try { refreshPinned(); } catch (_) { }
     try { if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(function(){}); } catch (_) { }   // #12: badge cleared when the app opens
     try { if (root.WkInbox && WkInbox.list) WkInbox.list().then(function(rs){ (rs||[]).forEach(function(r){ if(/^nj_/.test(r.id)&&WkInbox.del) WkInbox.del(r.id); }); }); } catch (_) { }   // #8a: reset stale journey-test rows on open
-    try { if (root.ensureSubscribed) root.ensureSubscribed(); } catch (_) { }   // C: renew the push subscription on every open (idempotent; server re-sync rides the existing scheduleSmartPushNotifs)
+    try { if (root.ensureSubscribed) root.ensureSubscribed(); } catch (_) { }   // C: renew the push subscription on every open (idempotent)
+    try { if (root.scheduleSmartPushNotifs) root.scheduleSmartPushNotifs(); } catch (_) { }   // req3: rebuild the worker batch on every open/sync so the workout journey reaches the worker even on a re-open
     try { schedulerTick(); } catch (_) { }   // surface any event that is already due, in-app
     return ledger.list().then(function (rows) {
       var now = Date.now();

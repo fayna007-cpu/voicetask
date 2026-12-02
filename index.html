@@ -2725,11 +2725,13 @@ function buildSmartPushBatch(windowMs){
   // Workout journey (Session 1): WkBrief supplies the fire times + copy, already quiet-hours-filtered and capped 3/day.
   // The push server never sees the data — only the rendered title/body + a {type:'workout'} deep-link payload.
   try{
-    if(window.WorkoutHome&&WorkoutHome.notifs){
+    if(window.WorkoutHome&&typeof WorkoutHome.notifs==='function'){
       const wacts=[{action:'warm',title:'התחל חימום'},{action:'mute',title:'השתק את היום'}];
-      WorkoutHome.notifs(now.getTime(),WIN).forEach(n=>queue(n.id,n.title,n.body,new Date(n.fireAt),{payload:n.payload,actions:wacts}));
-    }
-  }catch(e){try{window.__nfErr={where:'WorkoutHome.notifs',msg:e&&e.message,at:Date.now()};}catch(_){}}
+      const wn=WorkoutHome.notifs(now.getTime(),WIN)||[];
+      try{window.__nfCallTrace='notifs נקרא → '+wn.length+' אירועים (WIN='+Math.round(WIN/3600000)+'ש)';}catch(_){}
+      wn.forEach(n=>queue(n.id,n.title,n.body,new Date(n.fireAt),{payload:n.payload,actions:wacts}));
+    } else { try{window.__nfCallTrace='לא נקרא: WorkoutHome='+(!!window.WorkoutHome)+' notifs='+(window.WorkoutHome?typeof WorkoutHome.notifs:'n/a');}catch(_){} }
+  }catch(e){try{window.__nfCallTrace='חריגה: '+(e&&e.message);window.__nfErr={where:'WorkoutHome.notifs',msg:e&&e.message,at:Date.now()};}catch(_){}}
   // PRIORITY 1 (board=truth): a workout-INTENT routine that is NOT kind:'workout' (no program -> WkBrief can't build it)
   // still gets the FULL journey here, inline, so it appears on the board AND is sent. nfEnrich rebuilds the S8 title/body.
   try{
@@ -3152,14 +3154,18 @@ function nfDiagJourney(){
       L.push('listRoutineInstances: '+rawInst.length+' | getRoutineInstances: '+gi.length);
       L.push('  מופעים: '+rawInst.map(i=>String(i.dt).slice(5,16)+(i.skipped?'·skip':'')+(i.completed?'·done':'')).join(', '));
       const nc=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
-      const o={enabled:true,routines:[r],programs:JSON.parse(localStorage.getItem('vt_wk_programs')||'null'),sessions:JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'),catalog:null,draft:null,prefs:{},instances:(window.getRoutineInstances?getRoutineInstances().filter(x=>String(x.routineId)===String(r.id)).map(x=>({routineId:String(r.id),dt:x.dateStr||x.datetime,completed:!!x.completed,skipped:false})):rawInst),tz:(window.W&&W.TZ)||'Asia/Jerusalem',notif:{evening:nc.evening,morning:nc.morning,post:nc.post,review:nc.review,backup:nc.backup,warmup:nc.warmup}};
+      const _prefs=(function(){try{return JSON.parse(localStorage.getItem('vt_wk_prefs')||'{}')||{};}catch(_){return {};}})();
+      L.push('prefs.off='+(!!_prefs.off)+' · prefs.testMode='+(!!_prefs.testMode)+(( _prefs.off||_prefs.testMode)?' ⚠ notifications() מחזיר ריק!':''));
+      const o={enabled:true,routines:[r],programs:JSON.parse(localStorage.getItem('vt_wk_programs')||'null'),sessions:JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'),catalog:null,draft:null,prefs:_prefs,instances:(window.getRoutineInstances?getRoutineInstances().filter(x=>String(x.routineId)===String(r.id)).map(x=>({routineId:String(r.id),dt:x.dateStr||x.datetime,completed:!!x.completed,skipped:false})):rawInst),tz:(window.W&&W.TZ)||'Asia/Jerusalem',notif:{evening:nc.evening,morning:nc.morning,post:nc.post,review:nc.review,backup:nc.backup,warmup:nc.warmup}};
       const b=window.WkBrief?WkBrief.compute(o,now):null;
       const nn=(b&&b.notifications)||[];
       L.push('WkBrief.compute → '+nn.length+' אירועים'+(nn.length?': '+nn.map(n=>n.type+'@'+new Date(n.fireAt).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'})).join(', '):' ⚠ ריק'));
       if(!nn.length){ const future=o.instances.filter(i=>+new Date(i.dt)>now-6*3600000); L.push('  סיבה אפשרית: instances='+o.instances.length+' future='+future.length+(future.length?' → בדוק WIN(יומיים)/started/completed':' → אין מופע עתידי')); }
       window.__nfDiagR=r.id;
-      // hand-off trace (WkBrief -> WorkoutHome.notifs filters): why each stage survived/dropped on the way to the batch
-      try{ const tr=window.__nfNotifTrace||[]; if(tr.length){ L.push('מעבר WorkoutHome.notifs:'); tr.slice(0,20).forEach(x=>L.push('  '+x)); } else L.push('(אין trace — WorkoutHome.notifs לא רץ?)'); }catch(_){}
+      // call-site trace: was WorkoutHome.notifs reached from buildSmartPushBatch at all, and with what result?
+      try{ L.push('call-site: '+(window.__nfCallTrace||'(לא תועד)')); }catch(_){}
+      // per-stage trace (WkBrief -> WorkoutHome.notifs filters): why each stage survived/dropped
+      try{ const tr=window.__nfNotifTrace||[]; if(tr.length){ L.push('מעבר WorkoutHome.notifs:'); tr.slice(0,20).forEach(x=>L.push('  '+x)); } else L.push('(אין per-stage trace)'); }catch(_){}
     }catch(e){L.push('raw compute חריגה: '+(e&&e.message));}
   }
   try{var cfg=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():null; if(cfg)L.push('— cfg.on='+cfg.on+' · warmup='+cfg.warmup);}catch(_){}
