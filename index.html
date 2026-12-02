@@ -546,6 +546,13 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
       <!-- H4: dev-only tools collapsed into one group at the bottom -->
       <details class="settings-dev">
         <summary class="settings-row" style="cursor:pointer;list-style:none"><div class="settings-row-body"><div class="settings-row-title">כלי פיתוח</div><div class="settings-row-sub">בדיקות v2 ולוג debug — למפתחים</div></div><div class="settings-row-arrow">›</div></summary>
+        <div class="settings-row" onclick="nfShowDiag()">
+          <div class="settings-row-body">
+            <div class="settings-row-title">אבחון מסע האימון</div>
+            <div class="settings-row-sub">המופע הקרוב, אירועי המסע, ונוכחות בלוח/בבאטש</div>
+          </div>
+          <div class="settings-row-arrow">›</div>
+        </div>
         <div class="settings-row" onclick="testV2PushNow()">
           <div class="settings-row-body">
             <div class="settings-row-title">בדיקת פוש v2 מיידי</div>
@@ -2728,7 +2735,9 @@ function buildSmartPushBatch(windowMs){
   try{
     const _wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
     const _mo=(_wk.morning||'09:00').split(':').map(Number), _ev=(_wk.evening||'20:00').split(':').map(Number), _warm=(_wk.warmup!=null?_wk.warmup:45);
-    routines.filter(r=>r.enabled && r.kind!=='workout' && isWorkoutRoutine(r)).forEach(r=>{
+    // covers: regular workout-intent routines AND kind:'workout' routines with NO program (WkBrief can't build those).
+    // kind:'workout' WITH a program is handled by WorkoutHome.notifs above; queue() dedup (seen id) prevents any overlap.
+    routines.filter(r=>r.enabled && isWorkoutRoutine(r) && !(r.kind==='workout' && r.programId)).forEach(r=>{
       const rid=r.id, um=(r.wkUnlockMin!=null?r.wkUnlockMin:30);
       (liveRoutineInstances(r)||[]).forEach(i=>{
         const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt))return;
@@ -3098,6 +3107,30 @@ function nfBuildMomentRows(){
   }); }catch(_){}
 }
 window.nfBuildMomentRows=nfBuildMomentRows;
+// Diagnostic (dev): print the REAL next workout instance + the journey events the generator produces now + board/batch presence.
+// ids shortened, no personal text. Reveals WHY the journey is or isn't on the board for the user's actual data.
+function nfDiagJourney(){
+  const L=[],sid=x=>String(x).slice(0,6),now=Date.now();
+  const cand=[]; try{(routines||[]).forEach(r=>{ if(r.enabled===false||!isWorkoutRoutine(r))return; (liveRoutineInstances(r)||[]).forEach(i=>{ if(+new Date(i.dt)>=now-6*3600000)cand.push({r,dt:i.dt}); }); });}catch(_){}
+  let tk=null; try{(tasks||[]).forEach(t=>{ if(!t.completed&&t.datetime&&/אימון|workout|כושר|ריצה/.test(String(t.text||''))&&+new Date(t.datetime)>=now-6*3600000&&(!tk||+new Date(t.datetime)<+new Date(tk.datetime)))tk=t; });}catch(_){}
+  cand.sort((a,b)=>+new Date(a.dt)-+new Date(b.dt)); const c=cand[0];
+  if(tk&&(!c||+new Date(tk.datetime)<+new Date(c.dt))){ L.push('⚠ המופע הקרוב = משימה, לא שגרת אימון'); L.push('task '+sid(tk.id)+' · '+new Date(tk.datetime).toLocaleString('he-IL')); L.push('=> משימה אינה מקבלת מסע אימון. צור כשגרת אימון.'); }
+  else if(!c){ L.push('אין מופע אימון קרוב (וגם לא משימת אימון).'); }
+  else { const r=c.r;
+    L.push('שגרה '+sid(r.id)+' · kind='+(r.kind||'regular')+' · program='+(r.programId?'yes':'NO')+' · enabled='+(r.enabled!==false));
+    L.push('מופע: '+new Date(c.dt).toLocaleString('he-IL'));
+    let batch=[]; try{batch=buildSmartPushBatch(14*24*3600000);}catch(e){L.push('batch error: '+e.message);}
+    const mine=batch.filter(n=>n&&n.payload&&n.payload.type==='workout'&&String(n.payload.id||'').indexOf(String(r.id)+'__')===0);
+    mine.forEach(n=>{try{nfEnrich(n);}catch(_){}});
+    L.push('אירועי מסע בבאטש=בלוח: '+mine.length+(mine.length?'':' ⚠ אפס — זו הבעיה'));
+    mine.sort((a,b)=>new Date(a.fireAt)-new Date(b.fireAt)).forEach(n=>L.push('  '+new Date(n.fireAt).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'})+' '+(n.payload.stage||'?')+' (לוח+באטש=כן)'));
+  }
+  try{var cfg=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():null; if(cfg)L.push('— cfg.on='+cfg.on+' · warmup='+cfg.warmup);}catch(_){}
+  L.push('— דוגמאות "בפנים": userSet (מעקף תקרה) + סוגר הגדרות ⇒ תמיד מרונדר (אלא אם Notify לא נטען)');
+  return L.join('\n');
+}
+function nfShowDiag(){ try{var t=nfDiagJourney(),d=document.getElementById('nfDiag'); if(!d){d=document.createElement('div');d.id='nfDiag';d.setAttribute('dir','rtl');d.style.cssText='position:fixed;inset:8% 6%;z-index:99999;background:#111;color:#eee;border:1px solid #555;border-radius:14px;padding:16px;overflow:auto;font:12px/1.55 monospace;white-space:pre-wrap;box-shadow:0 10px 40px rgba(0,0,0,.6)';d.onclick=function(){d.remove();};document.body.appendChild(d);} d.textContent=t+'\n\n(הקש לסגירה)';}catch(e){try{toast('diag: '+(e&&e.message));}catch(_){}} }
+window.nfDiagJourney=nfDiagJourney; window.nfShowDiag=nfShowDiag;
 try{ if(window.Notify){ Notify.pref=nfPref; Notify.momentEnabled=nfMomentEnabled; } }catch(_){}
 window.nfPref=nfPref; window.nfSetWarmup=nfSetWarmup; window.nfMomentEnabled=nfMomentEnabled; window.nfMomentToggle=nfMomentToggle;
 function onV2ToggleChange(on){
