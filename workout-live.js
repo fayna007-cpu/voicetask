@@ -1697,7 +1697,7 @@
   }
   // the filled push entries for the next window: {id,title,body,fireAt(ISO),payload}. The push server never sees this data.
   function notifs(now, winMs) {
-    now = now || Date.now(); var cfg = readNotif(); var TR = []; try { root.__nfNotifTrace = TR; } catch (_) { }   // hand-off reason trace for the diagnostic
+    now = now || Date.now(); var cfg = readNotif(); var TR = []; try { window.__nfNotifTrace = TR; } catch (_) { }   // hand-off reason trace for the diagnostic (FIX: window, not undefined 'root')
     if (!cfg.on || !enabled()) { TR.push('* drop: ' + (!cfg.on ? 'cfg.on=false' : 'enabled=false')); return []; }
     var b = homeBrief(); if (!b || !b.notifications.length) { TR.push('* drop: homeBrief notifications=' + ((b && b.notifications && b.notifications.length) || 0)); return []; }
     TR.push('WkBrief=' + b.notifications.length + (cfg.muteDay ? ' muteDay=' + cfg.muteDay : ''));
