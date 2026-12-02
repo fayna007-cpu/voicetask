@@ -2219,7 +2219,7 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
   setTimeout(()=>{try{nfMissedScan();}catch(_){}},6500);}   // fix4: scan missed on open (never-deleted instances get the decision sheet)
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
@@ -2729,7 +2729,7 @@ function buildSmartPushBatch(windowMs){
       const wacts=[{action:'warm',title:'התחל חימום'},{action:'mute',title:'השתק את היום'}];
       WorkoutHome.notifs(now.getTime(),WIN).forEach(n=>queue(n.id,n.title,n.body,new Date(n.fireAt),{payload:n.payload,actions:wacts}));
     }
-  }catch(_){}
+  }catch(e){try{window.__nfErr={where:'WorkoutHome.notifs',msg:e&&e.message,at:Date.now()};}catch(_){}}
   // PRIORITY 1 (board=truth): a workout-INTENT routine that is NOT kind:'workout' (no program -> WkBrief can't build it)
   // still gets the FULL journey here, inline, so it appears on the board AND is sent. nfEnrich rebuilds the S8 title/body.
   try{
@@ -2748,12 +2748,23 @@ function buildSmartPushBatch(windowMs){
         J.forEach(([st,when])=>queue('wk_'+st+'_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',when,{payload:Object.assign({stage:st},P)}));
       });
     });
-  }catch(_){}
+  }catch(e){try{window.__nfErr={where:'inline-journey',msg:e&&e.message,at:Date.now()};}catch(_){}}
   return batch;
 }
 // PRIORITY 1 / fix1: a routine is a "workout" for the journey if kind==='workout' OR its name reads like a workout.
 function isWorkoutRoutine(r){ return !!(r && (r.kind==='workout' || /אימון|workout|כושר|ריצה|חדר כושר|קרוספיט|אירובי|שחי|אופני|יוגה|פילאטיס/.test(String(r.name||r.text||'')))); }
 window.isWorkoutRoutine=isWorkoutRoutine;
+// ONE WORKOUT DEFINITION (item 2): one-time normalization — any workout-intent routine becomes kind:'workout' bound to the
+// active program (data preserved), so every origin (UI, assistant, one-off, moved, make-up) feeds the same instance-driven generator.
+function nfNormalizeWorkoutRoutines(){
+  try{ if(localStorage.getItem('vt_wk_normalized_v1')==='1')return; let changed=false;
+    const pid=(window.WorkoutLive&&WorkoutLive.activeProgramId&&WorkoutLive.activeProgramId())||null;
+    (routines||[]).forEach(r=>{ if(r&&r.enabled!==false&&isWorkoutRoutine(r)&&r.kind!=='workout'){ r.kind='workout'; if(!r.programId&&pid)r.programId=pid; if(r.wkUnlockMin==null)r.wkUnlockMin=30; changed=true; } });
+    if(changed&&typeof saveRoutines==='function')saveRoutines();
+    localStorage.setItem('vt_wk_normalized_v1','1');
+  }catch(_){}
+}
+window.nfNormalizeWorkoutRoutines=nfNormalizeWorkoutRoutines;
 let _calCache=[];
 let mutedNotifIds=new Set(JSON.parse(localStorage.getItem('vt_muted_notifs')||'[]'));
 function saveMutedNotifs(){localStorage.setItem('vt_muted_notifs',JSON.stringify([...mutedNotifIds]));}
@@ -3117,19 +3128,34 @@ function nfDiagJourney(){
   if(tk&&(!c||+new Date(tk.datetime)<+new Date(c.dt))){ L.push('⚠ המופע הקרוב = משימה, לא שגרת אימון'); L.push('task '+sid(tk.id)+' · '+new Date(tk.datetime).toLocaleString('he-IL')); L.push('=> משימה אינה מקבלת מסע אימון. צור כשגרת אימון.'); }
   else if(!c){ L.push('אין מופע אימון קרוב (וגם לא משימת אימון).'); }
   else { const r=c.r;
-    L.push('שגרה '+sid(r.id)+' · kind='+(r.kind||'regular')+' · program='+(r.programId?'yes':'NO')+' · enabled='+(r.enabled!==false));
+    // does the program RESOLVE (not just id present)? — the old 0-events cause
+    let progOk=false; try{const ps=JSON.parse(localStorage.getItem('vt_wk_programs')||'null');const arr=ps&&ps.programs?ps.programs:(Array.isArray(ps)?ps:[]);progOk=!!(r.programId&&arr.some(p=>String(p.id)===String(r.programId)));}catch(_){}
+    L.push('שגרה '+sid(r.id)+' · kind='+(r.kind||'regular')+' · programId='+(r.programId?'yes':'NO')+' · resolves='+(progOk?'yes':'NO')+' · enabled='+(r.enabled!==false));
     L.push('מופע: '+new Date(c.dt).toLocaleString('he-IL'));
+    window.__nfErr=null;
     let batch=[]; try{batch=buildSmartPushBatch(14*24*3600000);}catch(e){L.push('batch error: '+e.message);}
     const mine=batch.filter(n=>n&&n.payload&&n.payload.type==='workout'&&String(n.payload.id||'').indexOf(String(r.id)+'__')===0);
     mine.forEach(n=>{try{nfEnrich(n);}catch(_){}});
-    L.push('אירועי מסע בבאטש=בלוח: '+mine.length+(mine.length?'':' ⚠ אפס — זו הבעיה'));
-    mine.sort((a,b)=>new Date(a.fireAt)-new Date(b.fireAt)).forEach(n=>L.push('  '+new Date(n.fireAt).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'})+' '+(n.payload.stage||'?')+' (לוח+באטש=כן)'));
+    // per-stage reason trace: expected time vs emitted/dropped + reason code
+    const st=new Date(c.dt), um=(r.wkUnlockMin!=null?r.wkUnlockMin:30), wu=((window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45);
+    const ev=new Date(st.getTime()-86400000);ev.setHours(20,0,0,0); const mo=new Date(st);mo.setHours(9,0,0,0);
+    const STG=[['eveningBefore',+ev],['morning',+mo],['warmup',st.getTime()-wu*60000],['unlock(card_open)',st.getTime()-um*60000],['timetogo',+st],['rescue',st.getTime()+30*60000]];
+    window.__nfDiagIds=[];
+    L.push('מסע לפי שלב:');
+    STG.forEach(([name,ms])=>{ const hit=mine.find(n=>Math.abs(+new Date(n.fireAt)-ms)<60000); if(hit){window.__nfDiagIds.push(hit.id);L.push('  '+hm2(ms)+' '+name+' → נפלט (לוח+באטש)');}
+      else { let why=ms<now?'עבר (ms<now)':(ms>now+14*86400000?'מחוץ לחלון 14 יום':'לא נוצר — בדוק WkBrief/תנאי'); L.push('  '+hm2(ms)+' '+name+' → נשמט: '+why); } });
+    if(!mine.length)L.push('⚠ 0 אירועים — לרוב resolves=NO גרם ל-early-return (תוקן); או cfg.on=false');
   }
   try{var cfg=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():null; if(cfg)L.push('— cfg.on='+cfg.on+' · warmup='+cfg.warmup);}catch(_){}
-  L.push('— דוגמאות "בפנים": userSet (מעקף תקרה) + סוגר הגדרות ⇒ תמיד מרונדר (אלא אם Notify לא נטען)');
+  try{ if(window.__nfErr)L.push('⚠ חריגה אחרונה: '+window.__nfErr.where+' — '+window.__nfErr.msg); }catch(_){}
+  L.push('— דוגמאות "בפנים": userSet (מעקף תקרה) + סוגר הגדרות ⇒ תמיד מרונדר');
   return L.join('\n');
 }
-function nfShowDiag(){ try{var t=nfDiagJourney(),d=document.getElementById('nfDiag'); if(!d){d=document.createElement('div');d.id='nfDiag';d.setAttribute('dir','rtl');d.style.cssText='position:fixed;inset:8% 6%;z-index:99999;background:#111;color:#eee;border:1px solid #555;border-radius:14px;padding:16px;overflow:auto;font:12px/1.55 monospace;white-space:pre-wrap;box-shadow:0 10px 40px rgba(0,0,0,.6)';d.onclick=function(){d.remove();};document.body.appendChild(d);} d.textContent=t+'\n\n(הקש לסגירה)';}catch(e){try{toast('diag: '+(e&&e.message));}catch(_){}} }
+function hm2(ms){try{return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false})+' '+new Date(ms).toLocaleDateString('he-IL',{day:'numeric',month:'numeric'});}catch(_){return '';}}
+function nfShowDiag(){ try{var t=nfDiagJourney(),d=document.getElementById('nfDiag'); if(!d){d=document.createElement('div');d.id='nfDiag';d.setAttribute('dir','rtl');d.style.cssText='position:fixed;inset:8% 6%;z-index:99999;background:#111;color:#eee;border:1px solid #555;border-radius:14px;padding:16px;overflow:auto;font:12px/1.55 monospace;white-space:pre-wrap;box-shadow:0 10px 40px rgba(0,0,0,.6)';d.onclick=function(){d.remove();};document.body.appendChild(d);} d.textContent=t+'\n\n(הקש לסגירה)';
+  // append per-id ledger/cancel state (async)
+  try{ var ids=window.__nfDiagIds||[]; if(ids.length&&window.Notify&&Notify.ledger){ Promise.all(ids.map(function(id){return Notify.ledger.get(id).then(function(r){return id.slice(0,22)+' → '+(r?(r.state+(r.suppressed?'/suppressed('+(r.suppressReason||'')+')':'')):'(אין רשומה — לא נשלח/בוטל)');}).catch(function(){return id+' → err';});})).then(function(rows){ d.textContent=t+'\n\nledger:\n'+rows.join('\n')+'\n\n(הקש לסגירה)'; }); } }catch(_){}
+}catch(e){try{toast('diag: '+(e&&e.message));}catch(_){}} }
 window.nfDiagJourney=nfDiagJourney; window.nfShowDiag=nfShowDiag;
 try{ if(window.Notify){ Notify.pref=nfPref; Notify.momentEnabled=nfMomentEnabled; } }catch(_){}
 window.nfPref=nfPref; window.nfSetWarmup=nfSetWarmup; window.nfMomentEnabled=nfMomentEnabled; window.nfMomentToggle=nfMomentToggle;
@@ -5532,7 +5558,7 @@ function nfEnrich(n){
       var body=(p.type==='workout')?(Notify.strip(n.body||'')||nfFact(n)):nfFact(n);
       var f=Notify.s8(voice,lbl,body); n.title=f.title; n.body=f.body;
     }
-  }catch(_){}
+  }catch(e){try{window.__nfErr={where:'nfEnrich',msg:e&&e.message,at:Date.now()};}catch(_){}}
   return n;
 }
 async function scheduleToPushServer(notifications){

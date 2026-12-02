@@ -15,7 +15,10 @@
     var brief = { phase: 'none', instance: null, isToday: false, workout: null, targets: null,
       facts: facts(o, now, tz), unlockAt: null, notifications: [] };
     var off = o.prefs && (o.prefs.testMode || o.prefs.off);
-    var workoutRoutines = (o.routines || []).filter(function (r) { return r && r.kind === 'workout' && r.enabled !== false && program(o, r); });
+    // ROOT CAUSE FIX: the JOURNEY (notifications) must NOT be gated on the program resolving — a kind:'workout' instance with
+    // a stale/unresolved programId still gets its journey. program() is used only for the CARD fields (dayPlan/dayTarget), which
+    // already return null gracefully when it doesn't resolve. (Previously `&& program(o,r)` dropped the whole routine -> 0 events.)
+    var workoutRoutines = (o.routines || []).filter(function (r) { return r && r.kind === 'workout' && r.enabled !== false; });
     if (o.enabled === false || !workoutRoutines.length) return brief;
 
     // every upcoming / today non-skipped workout instance, each tied to its routine
