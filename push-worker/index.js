@@ -77,7 +77,7 @@ export default {
     // GET /health — capability probe (no secrets); always fresh (no-store via CORS).
     if(path==='/health'){
       if(req.method!=='GET'&&req.method!=='HEAD')return json({error:'method not allowed'},405);
-      return json({version:'2026-12-01b',routes:['subscribe','schedule','cleanup','send-now']});
+      return json({version:'2026-12-02a',routes:['subscribe','schedule','cleanup','send-now']});
     }
 
     // the POST endpoints: parse the body ONCE here -> malformed JSON is a 400, never a 500 (W3)
@@ -189,24 +189,36 @@ export default {
     }
     const hourTZ=ts=>{try{return +new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',hour:'2-digit',hour12:false}).formatToParts(ts).find(p=>p.type==='hour').value;}catch(_){return new Date(ts).getHours();}};
     const ymdTZ=ts=>{try{return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(ts);}catch(_){return new Date(ts).toISOString().slice(0,10);}};
+    // BUDGET + TIERS (Part2 #2): the workout journey + user-set + rest-end + missed(warn) are EXEMPT (never counted).
+    // Everything else shares 5/day by tier; higher tiers are filled first (processed in tier order each run, FIFO within).
+    // T2 = task/routine at time (mostly userSet->exempt), evening-before, one morning summary · T3 = gcal "עוד מעט"
+    // (max 2/day), weekly/morning-after/day summaries, before-time · T4 = generic. Quiet hours still apply (missed obeys quiet).
+    const tierOf=n=>{const m=n.moment||'';
+      if(n.userSet||m==='rest_end'||/^(rescue|r_miss|time_to_go|card_open|workout_morning|half_hour)$/.test(m))return 0;
+      if(/^(evening_before|r_evening_before|r_morning_summary)$/.test(m))return 2;
+      if(/^(weekly_summary|morning_after|r_day_summary|r_before_time|fridayTeaser|weeklyReview|backup)$/.test(m))return 3;
+      return 4;};
     for(const userId in due){
       const sub=JSON.parse(await env.KV.get(`sub:${userId}`)||'null');
-      const today=ymdTZ(now), ckey=`lockcount:${userId}:${today}`;
-      let lockCount=+(await env.KV.get(ckey)||0);
-      const items=due[userId].sort((a,b)=>(b.notif.priority||0)-(a.notif.priority||0));   // highest priority survives the cap
-      for(const {key,notif} of items){
-        const exempt=notif.userSet||notif.moment==='rest_end';          // user reminders + rest-end backup bypass cap+quiet
-        const capExempt=exempt||/^(rescue|r_miss|time_to_go|card_open|workout_morning|half_hour)$/.test(notif.moment||'');   // missed + the CORE workout journey bypass ONLY the 3/day cap (still obey quiet); matches wk-brief capPerDay so a closed app still gets the full journey
+      const today=ymdTZ(now), budKey=`budget:${userId}:${today}`, gpKey=`gcalpre:${userId}:${today}`;
+      let budget=+(await env.KV.get(budKey)||0), gpre=+(await env.KV.get(gpKey)||0);
+      const items=due[userId].map(x=>{const id=x.key.replace(/^notif:/,'');return {key:x.key,notif:x.notif,id,tier:(/^gcal_/.test(id)?3:tierOf(x.notif)),gcalPre:/^gcal_p_/.test(id)};})
+        .sort((a,b)=>a.tier-b.tier||(new Date(a.notif.fireAt)-new Date(b.notif.fireAt)));   // higher tier (lower number) first
+      for(const {key,notif,tier,gcalPre} of items){
         const lock=notif.channelLock!==false, alfred=notif.alfred!==false;
+        const quietOk=notif.userSet||notif.moment==='rest_end'||notif.quietBypass;
         let send=true;
-        if(!exempt&&alfred&&lock){ const hr=hourTZ(now); if((hr>=22||hr<7)&&!notif.quietBypass)send=false; else if(lockCount>=3&&!capExempt)send=false; }   // quietBypass skips quiet hours; capExempt skips the 3/day cap only
+        if(alfred&&lock){ const hr=hourTZ(now);
+          if((hr>=22||hr<7)&&!quietOk)send=false;                         // quiet hours (journey has quietBypass; missed obeys quiet)
+          else if(tier>=2){ if(gcalPre&&gpre>=2)send=false; else if(budget>=5)send=false; }   // budgeted tiers: gcal "עוד מעט" max 2/day, else 5/day shared
+        }
         if(send&&sub){
           try{const r=await sendPush(sub,notif,env);if(r.status===410)await env.KV.delete(`sub:${userId}`);}catch(e){console.error('sendPush failed:',e);}
-          if(alfred&&lock&&!capExempt)lockCount++;                       // a cap-exempt push never counts toward the 3/day total
+          if(tier>=2&&alfred&&lock){ budget++; if(gcalPre)gpre++; }      // only budgeted tiers count
         }
-        await env.KV.delete(key);                                        // fire-once (sent or suppressed by cap/quiet)
+        await env.KV.delete(key);                                        // fire-once (sent or dropped)
       }
-      try{await env.KV.put(ckey,String(lockCount),{expirationTtl:172800});}catch(_){}
+      try{await env.KV.put(budKey,String(budget),{expirationTtl:172800});await env.KV.put(gpKey,String(gpre),{expirationTtl:172800});}catch(_){}
     }
   }
 };

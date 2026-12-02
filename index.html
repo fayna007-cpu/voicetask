@@ -2513,7 +2513,7 @@ function buildSmartPushBatch(windowMs){
     let rc=0;routines.filter(r=>r.enabled).forEach(r=>{[0,1].forEach(wo=>{(generateWeekSlots(r,wo)||[]).forEach(iso=>{const sd=new Date(iso);if(sd>=dayS&&sd<=dayE)rc++;});});});
     // R1: no payload here (no nfEnrich chokepoint) -> build S8 at source (no emoji, "אלפרד · …")
     const _mb=tc+rc>0?`${tc} משימות, ${rc} שגרות`:'אין פריטים מתוכננים';
-    const _ms=window.Notify&&Notify.s8?Notify.s8('assistant',off===0?'סיכום הבוקר':'מחר',_mb):{title:'אלפרד · סיכום הבוקר',body:_mb};
+    const _ms=window.Notify&&Notify.s8?Notify.s8('assistant','סיכום הבוקר',_mb):{title:'אלפרד · סיכום הבוקר',body:_mb};   // Part3-4: each briefing fires on its OWN morning -> always "סיכום הבוקר" (never "מחר" by send time)
     queue('morning_'+ds,_ms.title,_ms.body,fire);
   });
   // Task reminders — per-task override OR global setting
@@ -2549,9 +2549,9 @@ function buildSmartPushBatch(windowMs){
       queue('overdue_'+t.id,'⚠️ לא הושלמה: '+t.text,'הייתה מתוכננת ל-'+fmt(new Date(t.datetime)),new Date(now+60000));
     });
   }
-  // Routine slot reminders — N0: workout routines (kind:'workout') are owned ENTIRELY by the WkBrief journey below;
-  // the legacy generic reminders (rmorning_/rslot_/fup_r_) are suppressed for them so no duplicate/generic push remains.
-  routines.filter(r=>r.enabled && r.kind!=='workout').forEach(r=>{
+  // Routine slot reminders — N0: workout routines (kind:'workout') are owned by the WkBrief journey below; workout-INTENT
+  // routines (name-matched, no program) are owned by the inline journey further below. Both are excluded from the generic path.
+  routines.filter(r=>r.enabled && !isWorkoutRoutine(r)).forEach(r=>{
     const name=r.name||r.text||'שגרה';
     [0,1].forEach(wo=>{(generateWeekSlots(r,wo)||[]).forEach(iso=>{
       const slot=new Date(iso);const ds=ymd(slot);const slotFmt=fmt(slot);
@@ -2723,8 +2723,28 @@ function buildSmartPushBatch(windowMs){
       WorkoutHome.notifs(now.getTime(),WIN).forEach(n=>queue(n.id,n.title,n.body,new Date(n.fireAt),{payload:n.payload,actions:wacts}));
     }
   }catch(_){}
+  // PRIORITY 1 (board=truth): a workout-INTENT routine that is NOT kind:'workout' (no program -> WkBrief can't build it)
+  // still gets the FULL journey here, inline, so it appears on the board AND is sent. nfEnrich rebuilds the S8 title/body.
+  try{
+    const _wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
+    const _mo=(_wk.morning||'09:00').split(':').map(Number), _ev=(_wk.evening||'20:00').split(':').map(Number), _warm=(_wk.warmup!=null?_wk.warmup:45);
+    routines.filter(r=>r.enabled && r.kind!=='workout' && isWorkoutRoutine(r)).forEach(r=>{
+      const rid=r.id, um=(r.wkUnlockMin!=null?r.wkUnlockMin:30);
+      (liveRoutineInstances(r)||[]).forEach(i=>{
+        const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt))return;
+        const start=new Date(dt), P={type:'workout',id:rid+'__'+dt};
+        const morn=new Date(start);morn.setHours(_mo[0],_mo[1],0,0);
+        const eve=new Date(start.getTime()-86400000);eve.setHours(_ev[0],_ev[1],0,0);
+        const J=[['eveningBefore',eve],['morning',morn],['warmup',new Date(start.getTime()-_warm*60000)],['unlock',new Date(start.getTime()-um*60000)],['timetogo',start],['rescue',new Date(start.getTime()+30*60000)]];
+        J.forEach(([st,when])=>queue('wk_'+st+'_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',when,{payload:Object.assign({stage:st},P)}));
+      });
+    });
+  }catch(_){}
   return batch;
 }
+// PRIORITY 1 / fix1: a routine is a "workout" for the journey if kind==='workout' OR its name reads like a workout.
+function isWorkoutRoutine(r){ return !!(r && (r.kind==='workout' || /אימון|workout|כושר|ריצה|חדר כושר|קרוספיט|אירובי|שחי|אופני|יוגה|פילאטיס/.test(String(r.name||r.text||'')))); }
+window.isWorkoutRoutine=isWorkoutRoutine;
 let _calCache=[];
 let mutedNotifIds=new Set(JSON.parse(localStorage.getItem('vt_muted_notifs')||'[]'));
 function saveMutedNotifs(){localStorage.setItem('vt_muted_notifs',JSON.stringify([...mutedNotifIds]));}
@@ -2747,20 +2767,30 @@ async function fetchCalendarNotifs(){
     try{(routines||[]).forEach(r=>Object.values(r.scheduledWeeks||{}).forEach(arr=>(arr||[]).forEach(it=>{const e=it&&typeof it==='object'?it.eventId:null;if(e)appEv.add(String(e));})));}catch(_){}
     try{(tasks||[]).forEach(t=>{if(t.calendarEventId)appEv.add(String(t.calendarEventId));});}catch(_){}
     try{(bills||[]).forEach(b=>{if(b.calendarEventId)appEv.add(String(b.calendarEventId));if(b.deadlineEventId)appEv.add(String(b.deadlineEventId));});}catch(_){}
-    const notifs=[];
+    // Part3-1 fallback: the real workout event's id is often NOT in scheduledWeeks (title "אימון שגרה שבועי, 18:00", no stored id).
+    // Build {name,startMs} from every routine/task instance so we can skip a calendar event that matches by TITLE + start ±5 min.
+    const appInst=[];
+    try{(routines||[]).forEach(r=>{const nm=String(r.name||r.text||'').trim();if(!nm)return;(liveRoutineInstances(r)||[]).forEach(i=>{if(i&&i.dt)appInst.push({nm,ms:+new Date(i.dt)});});});}catch(_){}
+    try{(tasks||[]).forEach(t=>{if(t.datetime&&t.text)appInst.push({nm:String(t.text).trim(),ms:+new Date(t.datetime)});});}catch(_){}
+    const matchesApp=(summary,startMs)=>{const s=String(summary||'').trim();return appInst.some(a=>a.nm&&(s===a.nm||s.indexOf(a.nm)>=0||a.nm.indexOf(s)>=0)&&Math.abs(a.ms-startMs)<=5*60000);};
+    const s8=(label,fact)=>window.Notify&&Notify.s8?Notify.s8('assistant',label,fact):{title:'אלפרד · '+label,body:fact};
+    const hhmm=d=>d.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
+    const notifs=[]; const byDay={};   // Part3-2: collect per day for ONE morning summary
     items.forEach(ev=>{
       if(!ev.start?.dateTime)return;// skip all-day
       if(ev.id&&appEv.has(String(ev.id)))return;   // app-owned -> the envelope already covers it (no gcal duplicate)
       if(ev.extendedProperties&&ev.extendedProperties.private&&Object.keys(ev.extendedProperties.private).some(k=>/^vt_/.test(k)))return;   // belt-and-suspenders: app marker
       const start=new Date(ev.start.dateTime);if(start<now)return;
+      if(matchesApp(ev.summary,+start))return;   // Part3-1: title + start ±5min matches an Alfred instance -> skip (no gcal duplicate of the workout/routine/task)
       const name=ev.summary||'אירוע';
-      const timeLbl=start.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});
       const morningFire=new Date(start);morningFire.setHours(mh,mm,0,0);
-      // R1: gcal pushes carry no payload (no nfEnrich chokepoint), so build S8 text here directly — no notifCtx, no emoji, no "היום בשעה …"
-      const s8=(label,fact)=>window.Notify&&Notify.s8?Notify.s8('assistant',label,fact):{title:'אלפרד · '+label,body:fact};
-      if(morningFire>now){const f=s8('ביומן היום',name+', '+timeLbl);notifs.push({id:'gcal_m_'+ev.id,title:f.title,body:f.body,fireAt:morningFire.toISOString(),_cal:true});}
-      if(reminderMins>0){const pre=new Date(start-reminderMins*60e3);if(pre>now){const f=s8('עוד מעט',name+', '+timeLbl);notifs.push({id:'gcal_p_'+ev.id,title:f.title,body:f.body,fireAt:pre.toISOString(),_cal:true});}}
+      if(morningFire>now){const ds=start.getFullYear()+'-'+(start.getMonth()+1)+'-'+start.getDate();(byDay[ds]=byDay[ds]||[]).push({start,name,mf:morningFire});}
+      if(reminderMins>0){const pre=new Date(start-reminderMins*60e3);if(pre>now){const f=s8('עוד מעט',name+', '+hhmm(start));notifs.push({id:'gcal_p_'+ev.id,title:f.title,body:f.body,fireAt:pre.toISOString(),_cal:true});}}
     });
+    // Part3-2: ONE morning "ביומן היום" per day — "N אירועים, הראשון ב-HH:MM" (or the single event's name+time)
+    Object.keys(byDay).forEach(ds=>{const evs=byDay[ds].sort((a,b)=>a.start-b.start);const first=evs[0];
+      const f=s8('ביומן היום',evs.length>1?(evs.length+' אירועים, הראשון ב-'+hhmm(first.start)):(first.name+', '+hhmm(first.start)));
+      notifs.push({id:'gcal_m_'+ds,title:f.title,body:f.body,fireAt:first.mf.toISOString(),_cal:true});});
     return notifs;
   }catch(e){console.warn('fetchCalendarNotifs:',e);return[];}
 }
@@ -2785,6 +2815,7 @@ async function renderPushJourney(){
   if(!_calCache.length)_calCache=await fetchCalendarNotifs().catch(()=>[]);
   const now=new Date();
   const batch=[...buildSmartPushBatch(14*24*3600000),..._calCache].filter(n=>!mutedNotifIds.has(n.id));
+  batch.forEach(n=>{try{if(window.nfEnrich)nfEnrich(n);}catch(_){}});   // PRIORITY1/Part3-3: board shows the FINAL S8 text that will be sent (not the raw pre-format title)
   const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
   const weekStart=new Date(now);weekStart.setDate(now.getDate()-now.getDay()+pjWeekOffset*7);weekStart.setHours(0,0,0,0);
   const weekEnd=new Date(weekStart);weekEnd.setDate(weekStart.getDate()+6);
@@ -2796,13 +2827,20 @@ async function renderPushJourney(){
   if(pjSelectedDay){
     const dayN2=batch.filter(n=>n.fireAt.startsWith(pjSelectedDay));
     if(dayN2.length){
-      const groups=[{label:'📅 לוח שנה',items:[]},{label:'🔄 שגרות',items:[]},{label:'📌 משימות שוטפות',items:[]},{label:'💳 חשבונות',items:[]},{label:'⚡ אוטומטי',items:[]}];
+      // PRIORITY1 #3: the "אימון" journey group comes FIRST
+      const svg=p=>`<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#D4B06A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px">${p}</svg>`;
+      const groups=[
+        {label:svg('<path d="M6.5 6.5l11 11M21 21l-1-1M3 3l1 1M18 6l3-3M6 18l-3 3M6.5 6.5L3.5 9.5l3 3M17.5 17.5l3-3-3-3"/>')+' אימון',items:[]},
+        {label:svg('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>')+' לוח שנה',items:[]},
+        {label:svg('<path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/>')+' שגרות',items:[]},
+        {label:'משימות שוטפות',items:[]},{label:'חשבונות',items:[]},{label:'אוטומטי',items:[]}];
       dayN2.forEach(n=>{
-        if(n.id.startsWith('gcal_'))groups[0].items.push(n);
-        else if(n.id.startsWith('rmorning_')||n.id.startsWith('rslot_'))groups[1].items.push(n);
-        else if(n.id.startsWith('task_')||n.id.startsWith('tmorning_')||n.id.startsWith('overdue_'))groups[2].items.push(n);
-        else if(n.id.startsWith('bill_'))groups[3].items.push(n);
-        else groups[4].items.push(n);
+        if(n.id.startsWith('wk_'))groups[0].items.push(n);
+        else if(n.id.startsWith('gcal_'))groups[1].items.push(n);
+        else if(n.id.startsWith('rmorning_')||n.id.startsWith('rslot_'))groups[2].items.push(n);
+        else if(n.id.startsWith('task_')||n.id.startsWith('tmorning_')||n.id.startsWith('overdue_'))groups[3].items.push(n);
+        else if(n.id.startsWith('bill_'))groups[4].items.push(n);
+        else groups[5].items.push(n);
       });
       const renderRow=n=>{
         const fire=new Date(n.fireAt);const t=fire.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
@@ -3009,8 +3047,10 @@ function nfSendExample(moment,channel){
   const label=nfS8Label(m.inm), f=Notify.s8(m.voice,label,m.fact), eventId='demo_'+moment+'_'+Date.now();
   if(channel==='out'||channel==='both') _nfPushNow(m.type,m.stage,f.title,f.body,(m.level>=3||!!m.warn),!!m.act,eventId,m.inm);
   if(channel==='in'||channel==='both'){
+    try{ if(document.getElementById('settingsSheet')&&document.getElementById('settingsSheet').classList.contains('on'))closeSettings(); }catch(_){}   // Part3-5: close Settings so the banner (z-index below the sheet) is visible
     if(m.missed){ try{ nfMissedSheet([{kind:'workout',routineId:'__demo__',dateStr:new Date(Date.now()-90*60000).toISOString(),text:'גב וכתפיים',datetime:Date.now()-90*60000,duration:52}]); }catch(_){} }
-    else { try{ Notify.fire(m.inm,{type:m.type,voice:m.voice,level:m.level,trigger:m.warn?'warn':undefined,entity:{id:'__demo__',label:label},time:'demo'+Date.now(),title:f.title,body:f.body,deepLink:m.type==='workout'?'workout':null}); }catch(_){} }
+    else { try{ Notify.fire(m.inm,{type:m.type,voice:m.voice,level:m.level,userSet:true,trigger:m.warn?'warn':undefined,entity:{id:'__demo__',label:label},time:'demo'+Date.now(),title:f.title,body:f.body,deepLink:m.type==='workout'?'workout':null}); }catch(_){} }   // userSet:true -> a sample bypasses the daily cap so it always renders
+    try{ toast('דוגמה הוצגה — '+label); }catch(_){}
   }
   try{toast('נשלח — '+label+(channel==='in'?' (בפנים)':channel==='out'?' (בחוץ)':''));}catch(_){}
 }
@@ -3908,7 +3948,12 @@ async function confirmPostpone(opts){
       scheduleSmartPushNotifs();
     }
     // CHECK: confirm WHERE it moved, so a postponed workout/routine always shows a visible "הוזז ל-…" toast
-    try{ const _nd=new Date(newDt); toast('הוזז ל-'+_nd.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'short'})+' '+_nd.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false})); }catch(_){ toast('הוזז למועד החדש'); }
+    try{ const _nd=new Date(newDt); const _tm=_nd.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}); toast('הוזז ל-'+_nd.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'short'})+' '+_tm);
+      // Item 5: a move past the evening-before time / into quiet hours sends no hindsight push (queue() drops past fireAt);
+      // record ONE L1 center item confirming the move, so there is still a trace on the board.
+      try{ const _isWk=(r.kind==='workout'); const _rel=(typeof _nfRelDay==='function')?_nfRelDay(+_nd):''; const _nm=r.name||r.text||(_isWk?'אימון':'שגרה');
+        if(window.WkInbox&&WkInbox.add)WkInbox.add({id:'moved_'+r.id+'_'+newDt,ts:Date.now(),category:_isWk?'workout':'routine',title:(_isWk?'המאמן · ':'אלפרד · ')+'הוזז '+_rel,body:(window.Notify?Notify.strip(_nm+', '+_tm):_nm+', '+_tm),deepLink:_isWk?'workout':null}); }catch(_){}
+    }catch(_){ toast('הוזז למועד החדש'); }
   } else if(type==='bill'){
     const b=bills.find(x=>x.id===taskId);if(!b)return;
     closePostpone();toast('⏳ דוחה ומנקה יומן...');
@@ -4779,6 +4824,7 @@ async function createCalendarEvent(routine,dateTimeStr){
     description:desc,
     start:{dateTime:start.toISOString(),timeZone:tz},
     end:{dateTime:end.toISOString(),timeZone:tz},
+    extendedProperties:{private:{vt_instance:String(routine.id)+'__'+new Date(dateTimeStr).toISOString(),vt_routine_id:String(routine.id)}},   // SYSTEMIC #1: instance id on the event -> calendar notifications skip by it
     reminders:{useDefault:false,overrides:routine.reminder>0?[{method:'popup',minutes:+routine.reminder}]:[]}
   };
   try{
@@ -4787,6 +4833,16 @@ async function createCalendarEvent(routine,dateTimeStr){
     if(!res.ok)return{id:'local_'+Date.now()};
     return await res.json();
   }catch(e){return{id:'local_'+Date.now()};}
+}
+// Item 7 (GCAL root cause): UPDATE an existing event's time in place (PATCH) — moving a workout must not create a second copy.
+async function updateCalendarEventTime(eventId,routine,newDt){
+  const token=await getToken();
+  if(!token||!eventId||String(eventId).startsWith('local_'))return null;
+  const start=new Date(newDt),end=new Date(start.getTime()+(routine.duration||60)*60000);
+  const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try{const res=await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events/'+encodeURIComponent(eventId),
+    {method:'PATCH',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({start:{dateTime:start.toISOString(),timeZone:tz},end:{dateTime:end.toISOString(),timeZone:tz},extendedProperties:{private:{vt_instance:String(routine.id)+'__'+start.toISOString(),vt_routine_id:String(routine.id)}}})});   // SYSTEMIC #1: keep the instance id on move
+    if(!res.ok)return null;return await res.json();}catch(_){return null;}
 }
 
 function openRoutineForm(prefill,editId){
@@ -4998,16 +5054,21 @@ async function moveRoutineInstance(routineId,oldDateStr,newDt){
   saveRoutines();render();
   let calendar='none';
   const marker='vt_routine_id:'+r.id;
-  let olds=oldEv?[oldEv]:[];
-  if(!olds.length){try{olds=(await routineEventsAt(r,oldDateStr)).map(e=>e.id);}catch(_){olds=[];}}
-  if(olds.length){
-    for(const id of olds)await delEventOrOrphan(id,marker,oldDateStr);   // failure -> orphan, never swallowed
-    let ev=null;
-    try{ev=await createCalendarEvent(r,newDt);}catch(_){}
-    const okEv=ev&&ev.id&&!String(ev.id).startsWith('local_');
-    Object.values(r.scheduledWeeks).forEach(arr=>arr.forEach(item=>{if(item&&typeof item==='object'&&item.dt===newDt)item.eventId=okEv?ev.id:null;}));
-    calendar=okEv?'moved':'failed';
-    saveRoutines();
+  const setNewEventId=id=>Object.values(r.scheduledWeeks).forEach(arr=>arr.forEach(item=>{if(item&&typeof item==='object'&&item.dt===newDt)item.eventId=id;}));
+  if(oldEv){
+    // Item 7: UPDATE the existing event in place — never delete+create, so the workout can never appear twice.
+    const up=await updateCalendarEventTime(oldEv,r,newDt);
+    if(up&&up.id){ setNewEventId(up.id); calendar='moved'; saveRoutines(); }
+    else { // PATCH failed -> last-resort delete+create
+      await delEventOrOrphan(oldEv,marker,oldDateStr);
+      let ev=null;try{ev=await createCalendarEvent(r,newDt);}catch(_){}
+      const okEv=ev&&ev.id&&!String(ev.id).startsWith('local_'); setNewEventId(okEv?ev.id:null); calendar=okEv?'moved':'failed'; saveRoutines();
+    }
+  } else {
+    let olds=[];try{olds=(await routineEventsAt(r,oldDateStr)).map(e=>e.id);}catch(_){olds=[];}
+    for(const id of olds)await delEventOrOrphan(id,marker,oldDateStr);
+    let ev=null;try{ev=await createCalendarEvent(r,newDt);}catch(_){}
+    const okEv=ev&&ev.id&&!String(ev.id).startsWith('local_'); setNewEventId(okEv?ev.id:null); calendar=okEv?'moved':'failed'; saveRoutines();
   }
   scheduleSmartPushNotifs();
   return{ok:true,calendar};
@@ -5397,7 +5458,10 @@ function nfEnrich(n){
     n.payload=Object.assign({},p,{eventId:n.id,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
     if(p.type==='workout'){ n.alfred=true;
       if(s==='restEnd'){n.moment='rest_end';n.level=1;}
-      else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;}       // D: card unlock (30m before) -> "האימון נפתח"
+      else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;
+        // Item 4: if the card-unlock is within 20 min of the warmup push, it is IN-APP ONLY (no extra lock push) — banner + center item.
+        try{var _wu=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45;var _pp=String(p.id).split('__');var _rr=(routines||[]).find(x=>String(x.id)===String(_pp[0]));var _um=(_rr&&_rr.wkUnlockMin!=null)?_rr.wkUnlockMin:30;if((_wu-_um)<=20)n.inAppOnly=true;}catch(_){n.inAppOnly=true;}
+      }
       else if(/timetogo|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;n.quietBypass=true;}
       else if(/rescue/.test(s)){n.moment='rescue';n.level=2;n.priority=3;}
       else if(/eve/.test(s)){n.moment='evening_before';n.level=2;n.priority=2;}
@@ -5429,6 +5493,7 @@ async function scheduleToPushServer(notifications){
   if(PUSH_SERVER.includes('REPLACE'))return;
   const userId=gAuth?.email||'anon';
   try{(notifications||[]).forEach(nfEnrich);}catch(_){}
+  try{notifications=(notifications||[]).filter(n=>!n.inAppOnly);}catch(_){}   // Item 4: inAppOnly events (card-unlock near warmup) never go to the worker — in-app + center only
   try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
   catch(e){console.warn('scheduleToPushServer:',e);}
 }

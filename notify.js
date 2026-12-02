@@ -86,7 +86,11 @@
         var meta = { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock };
         // 'surfaced' events (PR, summary) are already shown by their own overlay — record ledger+center, no banner
         if (ev.surfaced) return ledger.mark(id, 'shown', meta);
-        if (document.visibilityState !== 'visible') return ledger.mark(id, 'scheduled', meta);   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
+        if (document.visibilityState !== 'visible') {   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
+          // Part2-1: if this Alfred lock event lands in quiet hours (and can't bypass), the worker will drop it -> tag it so
+          if (base.channelLock && ev.alfred && !ev.userSet && !ev.quietBypass && inQuiet(new Date())) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'quiet' }, meta));
+          return ledger.mark(id, 'scheduled', meta);
+        }
         // stage D: Alfred-initiated events obey the daily caps + quiet hours (user-set bypasses). A suppressed event
         // is STILL in the notification center, just not surfaced as a banner / on the lock screen.
         return ledger.list().then(function (list) {
@@ -307,14 +311,15 @@
     var now = Date.now(), batch = [];
     try { batch = buildSmartPushBatch(2 * 3600000) || []; } catch (_) { }
     batch.forEach(function (n) {
-      var fire = +new Date(n.fireAt); if (isNaN(fire) || fire > now + 35000 || _sched[n.id]) return;   // only imminent, not already queued this session
+      var fire = +new Date(n.fireAt); if (isNaN(fire) || fire > now + 60000 || _sched[n.id]) return;   // Item 3: app visible -> handle events due within ~60s in-app
       try { if (root.nfEnrich) nfEnrich(n); } catch (_) { }
       var ev = batchToEvent(n); if (!ev) return;
       _sched[n.id] = 1;
+      try { cancelPush(n.id); } catch (_) { }   // Item 3: cancel the worker push NOW (before it fires) so the lock screen stays quiet while the app is open; a cancelled push never counts toward the budget
       setTimeout(function () {
         ledger.get(n.id).then(function (prev) {
           if (prev && (prev.state === 'shown' || prev.state === 'opened')) return;   // a push already delivered it
-          fire_ev(ev);
+          notify(ev);
         });
       }, Math.max(0, fire - now));
     });
