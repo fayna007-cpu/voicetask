@@ -123,15 +123,18 @@
   }
 
   // ── choose the in-app slot by level/kind and render ──
-  // show-once: a synchronous per-(event id + slot) guard. The ledger dedup (ledger.get->mark 'shown') is async and not
-  // atomic, so two fires of the same id (schedulerTick + a live-workout resurface, or re-renders of unread items) can both
-  // read prev before either marks 'shown' and both reach surface(). This guard is set synchronously on first entry, so the
-  // same event id surfaces at most once per surface this session -- even across re-renders / resurfacing. Across sessions,
-  // actionable re-show is still governed by the ledger (line 82).
+  // show-once: a synchronous per-(event id + slot + scheduled time) guard. The ledger dedup (ledger.get->mark 'shown') is
+  // async and not atomic, so two fires of the same id (schedulerTick + a live-workout resurface, or re-renders of unread
+  // items) can both read prev before either marks 'shown' and both reach surface(). Set synchronously on first entry, so
+  // the same event surfaces at most once per surface this session -- even across re-renders / resurfacing. The scheduled
+  // fire time is in the key so a snoozed/edited task or a workout moved the same day (same id, new time) is NOT suppressed;
+  // same id + same time (the real double-fire) still dedups to one. Across sessions, actionable re-show is still the
+  // ledger's job (line 82). Due time: ev.schedAt (batch events, = n.fireAt) else ev.time (moments/home/missed events).
   var _surfaced = {};
   function surface(ev) {
-    var sk = (ev.id || '') + '|' + (ev.decision ? 'sheet' : ev.homeCard ? 'home' : 'banner');
-    if (_surfaced[sk]) return Promise.resolve();          // already surfaced on this slot this session -> never twice
+    var at = ev.schedAt != null ? ev.schedAt : (ev.time != null ? ev.time : '');
+    var sk = (ev.id || '') + '|' + (ev.decision ? 'sheet' : ev.homeCard ? 'home' : 'banner') + '|' + at;
+    if (_surfaced[sk]) return Promise.resolve();          // already surfaced on this slot at this time -> never twice
     _surfaced[sk] = 1;
     if (ev.decision) return sheet(ev);                    // 3-answer decisions -> decision sheet
     if (ev.homeCard) { try { if (root.NotifyHome) NotifyHome(ev); } catch (_) { } return Promise.resolve(); }
@@ -313,7 +316,8 @@
     } else {
       actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
     }
-    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: strip(n.title || (prefix + ' · ' + label)), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet };
+    var schedAt = +new Date(n.fireAt); if (isNaN(schedAt)) schedAt = null;   // carry the scheduled fire time so the show-once key tracks a snoozed/edited task or a workout moved the same day
+    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: strip(n.title || (prefix + ' · ' + label)), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet, schedAt: schedAt };
   }
   var _sched = {};
   function schedulerTick() {
