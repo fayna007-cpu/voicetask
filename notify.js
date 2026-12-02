@@ -123,7 +123,16 @@
   }
 
   // ── choose the in-app slot by level/kind and render ──
+  // show-once: a synchronous per-(event id + slot) guard. The ledger dedup (ledger.get->mark 'shown') is async and not
+  // atomic, so two fires of the same id (schedulerTick + a live-workout resurface, or re-renders of unread items) can both
+  // read prev before either marks 'shown' and both reach surface(). This guard is set synchronously on first entry, so the
+  // same event id surfaces at most once per surface this session -- even across re-renders / resurfacing. Across sessions,
+  // actionable re-show is still governed by the ledger (line 82).
+  var _surfaced = {};
   function surface(ev) {
+    var sk = (ev.id || '') + '|' + (ev.decision ? 'sheet' : ev.homeCard ? 'home' : 'banner');
+    if (_surfaced[sk]) return Promise.resolve();          // already surfaced on this slot this session -> never twice
+    _surfaced[sk] = 1;
     if (ev.decision) return sheet(ev);                    // 3-answer decisions -> decision sheet
     if (ev.homeCard) { try { if (root.NotifyHome) NotifyHome(ev); } catch (_) { } return Promise.resolve(); }
     return banner(ev);                                    // L1/L2/L3 -> top banner (one at a time, queued)
