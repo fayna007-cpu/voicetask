@@ -2902,22 +2902,33 @@ function toggleNotifJourney(key){
   const panel=document.getElementById('nj-'+key);if(!panel)return;
   const isOn=panel.classList.toggle('on');
   if(!isOn){return;}
+  // Read the SAME real event list the scheduler builds, then enrich each (S8 title/body + userSet + pushAt + level +
+  // moment), so the panel can never diverge from what is actually scheduled. Filter by the ENRICHED payload (type+id):
+  // this includes the AT-TIME event (tat_, which has no 'task_' substring and the old id filter missed).
   const batch=buildSmartPushBatch(7*24*3600000);
-  // match by task id prefix or routine id+date
+  batch.forEach(n=>{try{if(window.nfEnrich)nfEnrich(n);}catch(_){}});
+  const isTask=key.startsWith('t');
+  const id0=key.slice(1);
+  const rid=isTask?id0:id0.split('_',1)[0];
   const items=batch.filter(n=>{
-    if(key.startsWith('t')){const tid=key.slice(1);return n.id.includes('task_'+tid)||n.id.includes('tmorning_'+tid);}
-    const rkey=key.slice(1);// routineId_dateStr
-    const[rid,ds]=rkey.split('_',2);
-    return n.id.includes('rmorning_'+rid)||n.id.includes('rslot_'+rid);
-  }).sort((a,b)=>new Date(a.fireAt)-new Date(b.fireAt));
+    const p=n.payload;if(!p)return false;
+    if(isTask)return p.type==='task'&&String(p.id)===String(id0);
+    return p.type==='routine'&&String(p.id).split('__')[0]===String(rid);
+  }).sort((a,b)=>new Date(a.pushAt||a.fireAt)-new Date(b.pushAt||b.fireAt));
   if(!items.length){panel.innerHTML='<div class="nj-item"><div class="nj-text" style="color:var(--muted)">אין התראות מתוכננות</div></div>';return;}
+  const dayNames=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
+  const now=new Date();
   panel.innerHTML=items.map(n=>{
-    const fire=new Date(n.fireAt);
-    const dayNames=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
-    const t=fire.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
-    const now=new Date();const isToday=fire.toDateString()===now.toDateString();
-    const dayLbl=(isToday?'היום ':dayNames[fire.getDay()]+' ')+t;
-    return`<div class="nj-item"><div class="nj-time">${dayLbl}</div><div class="nj-text"><strong>${n.title}</strong><br>${n.body}</div></div>`;
+    const shifted=!!(n.pushAt&&n.pushAt!==n.fireAt);     // Alfred event deferred out of quiet hours (userSet never shifts)
+    const show=new Date(shifted?n.pushAt:n.fireAt);      // lock-screen fire time: exact for userSet, the shifted 08:00 for a deferred Alfred event
+    const t=show.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
+    const isToday=show.toDateString()===now.toDateString();
+    const dayLbl=(isToday?'היום ':dayNames[show.getDay()]+' ')+t;
+    const chan=n.inAppOnly?'אפליקציה':'נעילה + אפליקציה';
+    const tags=['L'+(n.level||1),chan,n.userSet?'נקבע על־ידך':'אלפרד'];
+    if(shifted)tags.push('נדחתה ל-'+t+' (שעות שקט)');
+    const chip=`<div class="nj-tags" style="font-size:11px;color:var(--muted);margin-top:3px">${tags.map(x=>'· '+x).join(' ')}</div>`;
+    return`<div class="nj-item"><div class="nj-time">${dayLbl}</div><div class="nj-text"><strong>${n.title||''}</strong><br>${n.body||''}${chip}</div></div>`;
   }).join('');
 }
 async function sendPushJourneyItem(id,title,body){
