@@ -2763,7 +2763,7 @@ function buildSmartPushBatch(windowMs){
     routines.filter(r=>r.enabled && isWorkoutRoutine(r) && !(r.kind==='workout' && r.programId)).forEach(r=>{
       const rid=r.id, um=(r.wkUnlockMin!=null?r.wkUnlockMin:30);
       (liveRoutineInstances(r)||[]).forEach(i=>{
-        const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt))return;
+        const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // v70 guard: completed session (even if completedDates linking failed) emits no journey -> no missed/rescue
         const start=new Date(dt), P={type:'workout',id:rid+'__'+dt};
         const morn=new Date(start);morn.setHours(_mo[0],_mo[1],0,0);
         const eve=new Date(start.getTime()-86400000);eve.setHours(_ev[0],_ev[1],0,0);
@@ -3048,6 +3048,23 @@ function nfMissedBacklog(items){
     actions:[{label:'סמן כדולגו',primary:true,deep:false,action:function(){ items.forEach(function(o){ if(o.kind==='task'){var t=tasks.find(function(x){return String(x.id)===String(o.routineId);});if(t)t.skipped=true;}else nfMissedResolveSkip(o.routineId,o.dateStr); }); try{save();}catch(_){} try{toast(items.length+' סומנו כדולגו');}catch(_){} }}] }); }catch(_){}
 }
 // ── v70: completion consistency — ONE path per entity, every entry point funnels here (or through the setters below) ──
+// A completed workout SESSION counts as done for its routine+date even if the planned-instance link FAILED (symptom A).
+function nfSessionDone(rid,dateStr){
+  try{ if(dateStr==null)return false; var day=String(dateStr).slice(0,10);
+    var sx=JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'); if(!Array.isArray(sx))return false;
+    return sx.some(function(s){return s&&!s.test&&s.source!=='test'&&String(s.routineId)===String(rid)&&String(s.dateStr||s.date||'').slice(0,10)===day;});
+  }catch(_){return false;}
+}
+window.nfSessionDone=nfSessionDone;
+// is THIS occurrence done via ANY signal — task.completed | completedDates | a matching completed session (link-agnostic)?
+function nfOccurrenceDone(type,id,dateStr){
+  try{ if(type==='task'){var t=(tasks||[]).find(function(x){return String(x.id)===String(id);});return !!(t&&t.completed);}
+    var r=routines.find(function(x){return String(x.id)===String(id);});
+    if(r&&(r.completedDates||[]).indexOf(dateStr)>-1)return true;
+    return nfSessionDone(id,dateStr);
+  }catch(_){return false;}
+}
+window.nfOccurrenceDone=nfOccurrenceDone;
 // resolve the occurrence's stale notification-center + ledger rows — kept as history, marked read/done, never deleted.
 function nfResolveOccurrence(type,id,dateStr){
   try{
@@ -3076,7 +3093,7 @@ function nfMissedScan(){
   if(!nfMomentEnabled('missed'))return;
   var now=Date.now(), recent=[], backlog=[];
   function add(o,end){ if(now-end<=2*86400000)recent.push(o); else backlog.push(o); }
-  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed)return; var end=+new Date(inst.datetime)+((inst.duration||60)*60000);
+  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed||nfSessionDone(inst.routineId,inst.dateStr))return; var end=+new Date(inst.datetime)+((inst.duration||60)*60000);   // v70 guard: a completed session (link may have failed) is never "missed"
     if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return; var r=routines.find(function(x){return String(x.id)===String(inst.routineId);});
     add({kind:(r&&r.kind==='workout')?'workout':'routine',routineId:inst.routineId,dateStr:inst.dateStr,text:inst.text,datetime:+new Date(inst.datetime),duration:inst.duration},end); }); }catch(_){}
   try{ (tasks||[]).forEach(function(t){ if(t.completed||t.skipped||!t.datetime)return; var end=+new Date(t.datetime); if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return;
