@@ -266,6 +266,7 @@
   // THE single render function. (ev, [lookOverride]) -> a detached card element. Failsafe (spec §0.3): any throw
   // in type/look/data/build falls back to the type's default look; a second throw yields a minimal safe card.
   function nfbCard(ev, lookOverride) {
+    try { nfbEnsureCSS(); } catch (_) { }   // so a standalone preview (settings screen) is styled too; idempotent
     var type, look, data;
     try { type = nfbType(ev); } catch (_) { type = 'lav'; }
     if (lookOverride == null && ev && ev.nfbLook != null) lookOverride = ev.nfbLook;
@@ -577,6 +578,7 @@
 
   root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, enabled: enabled, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, s8: s8, strip: strip, _IC: IC,
     // banner-looks presentation layer (spec): the single render fn + helpers, used by the settings screen + proofs
-    bannerType: nfbType, bannerLook: nfbLook, renderBannerCard: nfbCard, previewBanner: previewBanner, bannerLookDefaults: NFB_DEF };
+    bannerType: nfbType, bannerLook: nfbLook, renderBannerCard: nfbCard, previewBanner: previewBanner, bannerLookDefaults: NFB_DEF,
+    bannerSample: function (t) { var s = NFB_SAMPLE[t] || NFB_SAMPLE.lav; try { return JSON.parse(JSON.stringify(s)); } catch (_) { return s; } } };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
 })(typeof self !== 'undefined' ? self : this);
