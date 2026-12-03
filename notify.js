@@ -318,7 +318,7 @@
     var voice = p.type === 'workout' ? 'coach' : 'assistant', prefix = voice === 'coach' ? 'המאמן' : 'אלפרד';
     var label = LBL[moment] || '', decision = (moment === 'long_pause');
     var snooze = function (ev) { try { if (root._v2RouteAction) _v2RouteAction('snooze', p.type, p.id); } catch (_) { } };
-    var done = function (ev) { try { if (root.markNotifDone) markNotifDone(p.type, p.id); else if (root._swMarkDoneClient) _swMarkDoneClient(p); } catch (_) { } };
+    var done = function (ev) { try { if (root.nfComplete) root.nfComplete(p.type, p.id); } catch (_) { } };   // v70: "בוצע" funnels through the one completion path (markNotifDone/_swMarkDoneClient never existed -> was a no-op)
     var actions;
     if (p.type === 'workout') {
       if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
