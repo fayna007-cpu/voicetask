@@ -5595,7 +5595,8 @@ function nfEnrich(n){
       return n;
     }
     var s=p.stage||''; n.channelLock=true;
-    n.payload=Object.assign({},p,{eventId:n.id,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
+    var _sa=+new Date(n.fireAt); var _eid=isNaN(_sa)?n.id:(n.id+'@'+_sa);   // occurrence id (id@schedAt) so the SW writes the SAME ledger row the client reads (occId); a snooze/move = a new occurrence/row
+    n.payload=Object.assign({},p,{eventId:_eid,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
     if(p.type==='workout'){ n.alfred=true;
       if(s==='restEnd'){n.moment='rest_end';n.level=1;}
       else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;

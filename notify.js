@@ -67,6 +67,12 @@
   //       voice:'coach'|'assistant', trigger:'info'|'warn'|'green', userSet:bool,
   //       title, body, actions:[{label,action,primary}], deepLink, channels:[...], sound:bool}
   function eid(ev) { return ev.moment + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.time ? (typeof ev.time === 'number' ? ev.time : +new Date(ev.time)) : 'now'); }
+  // occurrence id = the key for EVERY dedup layer (ledger row, schedulerTick _sched, recordCenter). ev.id alone is stable
+  // across a snooze/edit (tat_<id> is identical before and after), so keying by id suppresses the new occurrence. schedAt
+  // (batch events, = the natural fire time) or a day-stamped time (moments) makes a snoozed/moved item a NEW occurrence,
+  // while a true double-fire of the SAME occurrence still collapses to one id. Matches nfEnrich's payload.eventId
+  // (id@schedAt) so the client and the SW write/read the SAME ledger row; old rows stay as history.
+  function occId(ev) { var t = (ev.schedAt != null) ? ev.schedAt : ((ev.time != null && typeof ev.time !== 'object') ? ev.time : null); return (t != null && t !== '') ? (ev.id + '@' + t) : ev.id; }
   function notify(ev) {
     if (!enabled()) return Promise.resolve(false);   // kill switch: envelope off -> old behavior intact
     if (!ev || !ev.moment) return Promise.resolve(false);
@@ -75,21 +81,22 @@
   function _notify(ev) {
     var id = ev.id || eid(ev); ev.id = id; ev.alfred = !ev.userSet; ev.level = ev.level || 1;
     ev.family = fam(ev);
-    return ledger.get(id).then(function (prev) {
+    var oid = occId(ev);                                  // the occurrence key — a snooze/edit yields a new oid (new row); old rows stay
+    return ledger.get(oid).then(function (prev) {
       // idempotent: already delivered. B2: on catch-up, don't re-show an event already 'sent'/'shown'/'opened' unless it is
-      // still actionable (a miss / a decision still awaiting the user).
+      // still actionable (a miss / a decision still awaiting the user). Keyed by oid, so this only blocks the SAME occurrence.
       var actionable = (ev.moment === 'rescue' || ev.moment === 'r_miss' || !!ev.decision);
       if (prev && (prev.state === 'shown' || prev.state === 'opened' || (prev.state === 'sent' && !actionable))) return false;
-      var base = { id: id, type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
+      var base = { id: oid, eventId: id, schedAt: (ev.schedAt != null ? ev.schedAt : null), type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
       return ledger.put(Object.assign({ state: 'scheduled', scheduledAt: Date.now() }, prev || {}, base, { state: 'scheduled' })).then(function () {
-        if (!ev.noCenter) recordCenter(ev);               // every event recorded once in the notification center
+        if (!ev.noCenter) recordCenter(ev);               // every occurrence recorded once in the notification center
         var meta = { alfred: ev.alfred, level: ev.level, channelLock: base.channelLock };
         // 'surfaced' events (PR, summary) are already shown by their own overlay — record ledger+center, no banner
-        if (ev.surfaced) return ledger.mark(id, 'shown', Object.assign({ inApp: true }, meta));   // 2b/2c: achievements (PR/summary) are shown by their own overlay -> ledger+center, delivery tag "בפנים", never an outside push
+        if (ev.surfaced) return ledger.mark(oid, 'shown', Object.assign({ inApp: true }, meta));   // 2b/2c: achievements (PR/summary) are shown by their own overlay -> ledger+center, delivery tag "בפנים", never an outside push
         if (document.visibilityState !== 'visible') {   // backgrounded/locked: a server push carries it; syncOnOpen reconciles
           // Part2-1: if this Alfred lock event lands in quiet hours (and can't bypass), the worker will drop it -> tag it so
-          if (base.channelLock && ev.alfred && !ev.userSet && !ev.quietBypass && inQuiet(new Date())) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'quiet' }, meta));
-          return ledger.mark(id, 'scheduled', meta);
+          if (base.channelLock && ev.alfred && !ev.userSet && !ev.quietBypass && inQuiet(new Date())) return ledger.mark(oid, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'quiet' }, meta));
+          return ledger.mark(oid, 'scheduled', meta);
         }
         // stage D: Alfred-initiated events obey the daily caps + quiet hours (user-set bypasses). A suppressed event
         // is STILL in the notification center, just not surfaced as a banner / on the lock screen.
@@ -98,8 +105,8 @@
           // Quiet hours (22:00-07:00), the 3/day lock cap and PRI priority govern LOCK-SCREEN pushes only and
           // are enforced in the worker (passed in the schedule payload), never on the visible in-app path.
           var capped = ev.alfred && (ev.level === 2 ? capReached(list, 2, 'l2') : ev.level === 3 ? capReached(list, 3, 'l3') : false);
-          if (capped) return ledger.mark(id, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'cap' }, meta));   // Part2-1 tag: "ללא התראה חיצונית (תקרה יומית)"
-          return surface(ev).then(function () { closeOutside(ev); return ledger.mark(id, 'shown', Object.assign({ inApp: true }, meta)); });   // Part2-1: in-app banner shown -> tag "באנר"; B1: close the matching outside notification
+          if (capped) return ledger.mark(oid, 'scheduled', Object.assign({ suppressed: true, suppressReason: 'cap' }, meta));   // Part2-1 tag: "ללא התראה חיצונית (תקרה יומית)"
+          return surface(ev).then(function () { closeOutside(ev); return ledger.mark(oid, 'shown', Object.assign({ inApp: true }, meta)); });   // Part2-1: in-app banner shown -> tag "באנר"; B1: close the matching outside notification
         });
       });
     }).then(function () { return true; });
@@ -116,9 +123,12 @@
       if (!root.WkInbox || !WkInbox.add) return;
       if (ev.entity && String(ev.entity.id).indexOf('__demo__') >= 0) return;   // 2d: sample-button events never persist in the center / never count as unread (the banner/sheet still shows)
       var cat = ev.type === 'workout' ? 'אימון' : ev.type === 'routine' ? 'שגרה' : 'משימה';
-      // id matches the SW inbox-write format (type_id_stage) so a push and the in-app record dedup to ONE center item
-      var cid = (ev.type || 'nf') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.stage || '');
-      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: strip(ev.title || ''), body: strip(ev.body || ''), deepLink: ev.deepLink || null, eventId: ev.id });   // G2: link to the ledger row for the status line
+      // base matches the SW inbox-write format (type_id_stage) so a push and the in-app record dedup to ONE center item;
+      // the schedAt suffix makes a snoozed/moved occurrence a NEW center row (the old row stays). eventId = the occurrence
+      // ledger row (occId) so the status line resolves this occurrence.
+      var cbase = (ev.type || 'nf') + '_' + (ev.entity && ev.entity.id != null ? ev.entity.id : '-') + '_' + (ev.stage || '');
+      var cid = cbase + (ev.schedAt != null ? '@' + ev.schedAt : '');
+      WkInbox.add({ id: cid, ts: ev.time && typeof ev.time !== 'object' ? ev.time : Date.now(), category: cat, title: strip(ev.title || ''), body: strip(ev.body || ''), deepLink: ev.deepLink || null, eventId: occId(ev) });   // G2: link to the ledger row for the status line
     } catch (_) { }
   }
 
@@ -232,7 +242,7 @@
 
   // ── deep links (G) — reuse the existing v2 router ──
   function openDeep(ev, opened) {
-    if (opened) { try { ledger.mark(ev.id, 'opened'); } catch (_) { } }
+    if (opened) { try { ledger.mark(occId(ev), 'opened'); } catch (_) { } }
     try {
       var id = ev.entity && ev.entity.id;
       // workout: any action lands on the preloaded READY screen (the existing v2 router handles type==='workout')
@@ -327,14 +337,16 @@
     var now = Date.now(), batch = [];
     try { batch = buildSmartPushBatch(2 * 3600000) || []; } catch (_) { }
     batch.forEach(function (n) {
-      var fire = +new Date(n.fireAt); if (isNaN(fire) || fire > now + 60000 || _sched[n.id]) return;   // Item 3: app visible -> handle events due within ~60s in-app
+      var fire = +new Date(n.fireAt);
+      var oid = n.id + (isNaN(fire) ? '' : '@' + fire);   // occurrence key (= occId of the event batchToEvent builds); a snooze/move -> new fire -> new oid -> not blocked by _sched or a prior 'shown'
+      if (isNaN(fire) || fire > now + 60000 || _sched[oid]) return;   // Item 3: app visible -> handle events due within ~60s in-app
       try { if (root.nfEnrich) nfEnrich(n); } catch (_) { }
       var ev = batchToEvent(n); if (!ev) return;
-      _sched[n.id] = 1;
+      _sched[oid] = 1;
       try { cancelPush(n.id); } catch (_) { }   // Item 3: cancel the worker push NOW (before it fires) so the lock screen stays quiet while the app is open; a cancelled push never counts toward the budget
       setTimeout(function () {
-        ledger.get(n.id).then(function (prev) {
-          if (prev && (prev.state === 'shown' || prev.state === 'opened')) return;   // a push already delivered it
+        ledger.get(oid).then(function (prev) {
+          if (prev && (prev.state === 'shown' || prev.state === 'opened')) return;   // a push already delivered THIS occurrence
           notify(ev);
         });
       }, Math.max(0, fire - now));
