@@ -2093,6 +2093,12 @@ if('serviceWorker' in navigator){
 // Stage 5 — escalation, quiet hours, concentrated 5+, blocking modal wiring
 // ═══════════════════════════════════════════════════════════════════
 
+// userSet = the user chose this exact time (task/routine AT-TIME or BEFORE-REMINDER). Mirrors nfEnrich's rule
+// (nfEnrich sets n.userSet=true in the same else-branch). A userSet event fires at the exact time on BOTH legs —
+// in-app AND push — even inside quiet hours and regardless of the daily cap. Quiet hours + the cap govern
+// Alfred-initiated notifications only (follow-ups, morning summaries, nudges, bills, workout journey, achievements).
+function nfIsUserSet(payload){const p=payload||{};return (p.type==='task'||p.type==='routine')&&!/followup|overdue|morn/.test(p.stage||'');}
+
 // Quiet hours are fixed 22:00–08:00 local time. CRM bypasses the rule
 // (per spec — urgent items go through regardless).
 function notifV2ShiftForQuietHours(fireAt,type){
@@ -2719,12 +2725,15 @@ function buildSmartPushBatch(windowMs){
       }
     }
     for(const a of additions)batch.push(a);
-    // Apply quiet-hours shift AFTER escalation is added so t+2h/EOD entries also get shifted.
+    // Split the two legs. e.fireAt stays the NATURAL time — the in-app scheduler (schedulerTick) surfaces the banner
+    // at the exact time while the app is open, for every event. e.pushAt is the LOCK-SCREEN push time: natural for
+    // userSet (the user picked it) and for CRM, shifted out of quiet hours only for Alfred-initiated events. The push
+    // leg (scheduleToPushServer) sends e.pushAt as fireAt; the worker also enforces quiet+cap, but userSet is exempt there.
     for(const e of batch){
       const type=e.payload&&e.payload.type;
-      if(type==='crm')continue;
-      const shifted=notifV2ShiftForQuietHours(new Date(e.fireAt),type);
-      if(shifted.getTime()!==new Date(e.fireAt).getTime())e.fireAt=shifted.toISOString();
+      e.userSet=nfIsUserSet(e.payload);
+      if(type==='crm'||e.userSet){e.pushAt=e.fireAt;continue;}
+      e.pushAt=notifV2ShiftForQuietHours(new Date(e.fireAt),type).toISOString();
     }
   }
   // Workout journey (Session 1): WkBrief supplies the fire times + copy, already quiet-hours-filtered and capped 3/day.
@@ -5617,6 +5626,7 @@ async function scheduleToPushServer(notifications){
   const userId=gAuth?.email||'anon';
   try{(notifications||[]).forEach(nfEnrich);}catch(_){}
   try{notifications=(notifications||[]).filter(n=>!n.inAppOnly);}catch(_){}   // Item 4: inAppOnly events (card-unlock near warmup) never go to the worker — in-app + center only
+  try{notifications=(notifications||[]).map(n=>(n.pushAt&&n.pushAt!==n.fireAt)?Object.assign({},n,{fireAt:n.pushAt}):n);}catch(_){}   // push leg uses the quiet-hours-shifted time (Alfred only); in-app keeps the natural fireAt. userSet/crm: pushAt===fireAt (no shift)
   try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
   catch(e){console.warn('scheduleToPushServer:',e);}
 }
