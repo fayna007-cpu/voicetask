@@ -3193,9 +3193,12 @@ window.nfSendExample=nfSendExample;window.nfSendAll=nfSendAll;
 // three thumbnails and "שלח דוגמה" all render through the SAME render function (Notify.renderBannerCard / previewBanner).
 const NFB_TYPES=[['gold','אימון','#D8B878'],['lav','משימות ושגרות','#A99FD8'],['cor','פספוס','#D98B73'],['grn','הישג','#86B89A']];
 const NFB_LOOK_NAMES={1:'שקט',2:'פעולה',3:'בולט'};
-function nfbLooksWrite(type,look){ try{ var s={}; try{s=JSON.parse(localStorage.getItem('vt_banner_looks')||'{}')||{};}catch(_){s={};} s.v=1; s[type]=String(look); localStorage.setItem('vt_banner_looks',JSON.stringify(s)); }catch(_){} }
-function nfbLooksSetAll(look){ try{ var s={v:1}; NFB_TYPES.forEach(function(t){s[t[0]]=String(look);}); localStorage.setItem('vt_banner_looks',JSON.stringify(s)); }catch(_){} }
-function nfbLooksReset(){ try{ var d=(window.Notify&&Notify.bannerLookDefaults)||{gold:'3',lav:'1',cor:'2',grn:'3'}; localStorage.setItem('vt_banner_looks',JSON.stringify({v:1,gold:d.gold,lav:d.lav,cor:d.cor,grn:d.grn})); }catch(_){} }
+// each returns true only if the write actually landed (false on private-mode/quota throw) — the UI reflects the REAL result
+function nfbLooksWrite(type,look){ try{ var s={}; try{s=JSON.parse(localStorage.getItem('vt_banner_looks')||'{}')||{};}catch(_){s={};} s.v=1; s[type]=String(look); localStorage.setItem('vt_banner_looks',JSON.stringify(s)); return true; }catch(_){ return false; } }
+function nfbLooksSetAll(look){ try{ var s={v:1}; NFB_TYPES.forEach(function(t){s[t[0]]=String(look);}); localStorage.setItem('vt_banner_looks',JSON.stringify(s)); return true; }catch(_){ return false; } }
+function nfbLooksReset(){ try{ var d=(window.Notify&&Notify.bannerLookDefaults)||{gold:'3',lav:'1',cor:'2',grn:'3'}; localStorage.setItem('vt_banner_looks',JSON.stringify({v:1,gold:d.gold,lav:d.lav,cor:d.cor,grn:d.grn})); return true; }catch(_){ return false; } }
+// 1.5s save confirmation (aria-live). ok -> green "✓ נשמר"; fail -> coral "✕ לא נשמר". Fixed-size slot -> no layout shift.
+function nfbFlashSaved(el,ok){ if(!el)return; try{ clearTimeout(el._t); el.textContent=(ok?'✓ נשמר':'✕ לא נשמר'); el.className=el.className.replace(/ nfb-s-(ok|bad)| on/g,'')+' on '+(ok?'nfb-s-ok':'nfb-s-bad'); el._t=setTimeout(function(){ el.textContent=''; el.className=el.className.replace(/ nfb-s-(ok|bad)| on/g,''); },1500); }catch(_){} }
 function nfbCurLook(type){ try{ return (window.Notify&&Notify.bannerLook)?Notify.bannerLook(type):1; }catch(_){ return 1; } }
 function nfbMountPreview(box,type,look){ try{ box.innerHTML=''; if(!(window.Notify&&Notify.renderBannerCard))return; var ev=Notify.bannerSample(type); var card=Notify.renderBannerCard(ev,look); box.appendChild(card); }catch(_){} }
 function nfbRenderLooksBody(root){
@@ -3205,47 +3208,59 @@ function nfbRenderLooksBody(root){
   [1,2,3].forEach(function(l){ html+='<button type="button" class="nfb-s-kitb" data-kit="'+l+'">'+NFB_LOOK_NAMES[l]+'</button>'; });
   html+='</div>';
   NFB_TYPES.forEach(function(t){ var type=t[0],cur=nfbCurLook(type);
-    html+='<div class="nfb-s-card" data-type="'+type+'">'
+    html+='<div class="nfb-s-card" data-type="'+type+'" style="--tcol:'+t[2]+'">'
       +'<div class="nfb-s-hd"><span class="nfb-s-dot" style="background:'+t[2]+'"></span><span class="nfb-s-name">'+t[1]+'</span>'
+      +'<span class="nfb-s-saved" data-saved="'+type+'" aria-live="polite"></span>'
       +'<button type="button" class="nfb-s-demo" data-demo="'+type+'">שלח דוגמה</button></div>'
       +'<div class="nfb-s-prev" data-prev="'+type+'"></div>'
       +'<div class="nfb-s-thumbs">';
-    [1,2,3].forEach(function(l){ html+='<button type="button" class="nfb-s-thumb'+(l===cur?' on':'')+'" data-type="'+type+'" data-look="'+l+'"><span class="nfb-s-thwrap" data-thumb="'+type+'-'+l+'"></span><span class="nfb-s-thlbl">'+NFB_LOOK_NAMES[l]+'</span></button>'; });
+    [1,2,3].forEach(function(l){ var on=(l===cur); html+='<button type="button" class="nfb-s-thumb'+(on?' on':'')+'" data-type="'+type+'" data-look="'+l+'" aria-pressed="'+(on?'true':'false')+'" aria-label="'+NFB_LOOK_NAMES[l]+'"><span class="nfb-s-thcheck" aria-hidden="true">✓</span><span class="nfb-s-thwrap" data-thumb="'+type+'-'+l+'"></span><span class="nfb-s-thlbl">'+NFB_LOOK_NAMES[l]+'</span></button>'; });
     html+='</div></div>';
   });
   html+='<button type="button" class="nfb-s-reset" id="nfbResetBtn">החזר הכול לברירת מחדל</button>';
   root.innerHTML=html;
+  var topSaved=document.getElementById('nfbTopSaved');
   // mount live previews + thumbnails (same render fn)
   NFB_TYPES.forEach(function(t){ var type=t[0];
     nfbMountPreview(root.querySelector('[data-prev="'+type+'"]'),type,nfbCurLook(type));
     [1,2,3].forEach(function(l){ nfbMountPreview(root.querySelector('[data-thumb="'+type+'-'+l+'"]'),type,l); });
   });
-  // wire thumbnails -> write + re-render that type only (render-time resolution: the next real banner uses it)
-  root.querySelectorAll('.nfb-s-thumb').forEach(function(b){ b.onclick=function(){ var type=b.getAttribute('data-type'),look=+b.getAttribute('data-look'); nfbLooksWrite(type,look);
-    root.querySelectorAll('.nfb-s-thumb[data-type="'+type+'"]').forEach(function(x){ x.classList.toggle('on',+x.getAttribute('data-look')===look); });
-    nfbMountPreview(root.querySelector('[data-prev="'+type+'"]'),type,look); try{toast(NFB_TYPES.filter(function(t){return t[0]===type;})[0][1]+' · '+NFB_LOOK_NAMES[look]);}catch(_){} }; });
+  // wire thumbnails -> write + re-render that type only (render-time resolution: the next real banner uses it).
+  // On write failure: keep the PREVIOUS look + preview (no selection change), show "לא נשמר".
+  root.querySelectorAll('.nfb-s-thumb').forEach(function(b){ b.onclick=function(){ var type=b.getAttribute('data-type'),look=+b.getAttribute('data-look');
+    var ok=nfbLooksWrite(type,look); var badge=root.querySelector('.nfb-s-saved[data-saved="'+type+'"]');
+    if(ok){ root.querySelectorAll('.nfb-s-thumb[data-type="'+type+'"]').forEach(function(x){ var sel=+x.getAttribute('data-look')===look; x.classList.toggle('on',sel); x.setAttribute('aria-pressed',sel?'true':'false'); });
+      nfbMountPreview(root.querySelector('[data-prev="'+type+'"]'),type,look); }
+    nfbFlashSaved(badge,ok); }; });
   // "שלח דוגמה": a REAL banner via previewBanner -> no ledger write, no center item, no show-once effect
   root.querySelectorAll('.nfb-s-demo').forEach(function(b){ b.onclick=function(e){ e.stopPropagation(); var type=b.getAttribute('data-demo'); try{ Notify.previewBanner(type,nfbCurLook(type)); }catch(_){} }; });
-  // quick-kit: one look for all
-  root.querySelectorAll('.nfb-s-kitb').forEach(function(b){ b.onclick=function(){ var look=+b.getAttribute('data-kit'); nfbLooksSetAll(look); nfbRenderLooksBody(root); try{toast('כל הסוגים · '+NFB_LOOK_NAMES[look]);}catch(_){} }; });
-  var rb=root.querySelector('#nfbResetBtn'); if(rb)rb.onclick=function(){ nfbLooksReset(); nfbRenderLooksBody(root); try{toast('הוחזר לברירת המחדל');}catch(_){} };
+  // quick-kit: one look for all. On failure: don't re-render (keep current), show "לא נשמר" at the top.
+  root.querySelectorAll('.nfb-s-kitb').forEach(function(b){ b.onclick=function(){ var look=+b.getAttribute('data-kit'); var ok=nfbLooksSetAll(look); if(ok)nfbRenderLooksBody(root); nfbFlashSaved(document.getElementById('nfbTopSaved'),ok); }; });
+  var rb=root.querySelector('#nfbResetBtn'); if(rb)rb.onclick=function(){ var ok=nfbLooksReset(); if(ok)nfbRenderLooksBody(root); nfbFlashSaved(document.getElementById('nfbTopSaved'),ok); };
 }
 function nfbEnsureLooksCSS(){ if(document.getElementById('nfb-looks-css'))return; var st=document.createElement('style'); st.id='nfb-looks-css';
   st.textContent='#nfbLooks{position:fixed;inset:0;z-index:8000;background:#0C0C0F;color:#F5F5F7;display:flex;flex-direction:column;overflow:hidden}'
     +'#nfbLooks .nfb-s-top{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 12px;border-bottom:.5px solid rgba(255,255,255,.1);flex:none}'
-    +'#nfbLooks .nfb-s-top h2{font-size:18px;font-weight:700;margin:0;flex:1}'
-    +'#nfbLooks .nfb-s-close{width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.08);color:#F5F5F7;font-size:20px;cursor:pointer}'
+    +'#nfbLooks .nfb-s-top h2{font-size:18px;font-weight:700;margin:0}'
+    +'.nfb-s-ttl{flex:1;min-width:0}.nfb-s-help{font-size:12px;color:rgba(235,235,245,.5);margin-top:2px;font-weight:500}'
+    +'.nfb-s-saved{flex:none;min-width:66px;text-align:left;font-size:12px;font-weight:700;white-space:nowrap;opacity:0;transition:opacity .2s}'
+    +'.nfb-s-top-saved{flex:none;min-width:74px;text-align:left;font-size:13px;font-weight:700;white-space:nowrap;opacity:0;transition:opacity .2s}'
+    +'.nfb-s-saved.on,.nfb-s-top-saved.on{opacity:1}.nfb-s-ok{color:#86B89A}.nfb-s-bad{color:#D98B73}'
+    +'@media (prefers-reduced-motion:reduce){.nfb-s-saved,.nfb-s-top-saved{transition:none}}'
+    +'#nfbLooks .nfb-s-close{width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.08);color:#F5F5F7;font-size:20px;cursor:pointer;flex:none}'
     +'#nfbLooks .nfb-s-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px 16px calc(env(safe-area-inset-bottom,0px) + 28px)}'
     +'.nfb-s-kit{display:flex;align-items:center;gap:8px;margin-bottom:18px}.nfb-s-kit-lbl{font-size:13px;color:rgba(235,235,245,.6);margin-left:auto}'
-    +'.nfb-s-kitb{flex:none;padding:8px 14px;min-height:40px;border-radius:14px;border:.5px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#F5F5F7;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}'
+    +'.nfb-s-kitb{flex:none;padding:8px 14px;min-height:44px;border-radius:14px;border:.5px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#F5F5F7;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}'
     +'.nfb-s-card{background:rgba(255,255,255,.03);border:.5px solid rgba(255,255,255,.08);border-radius:20px;padding:14px;margin-bottom:16px}'
     +'.nfb-s-hd{display:flex;align-items:center;gap:8px;margin-bottom:12px}.nfb-s-dot{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}.nfb-s-name{font-size:15px;font-weight:650;flex:1}'
     +'.nfb-s-demo{flex:none;padding:7px 14px;min-height:40px;border-radius:999px;border:.5px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#F5F5F7;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}'
     +'.nfb-s-prev{position:relative;padding:4px 0 8px;min-height:60px;pointer-events:none}'
     +'.nfb-s-prev .nfb-host{position:static;max-width:none;transform:none;opacity:1;margin:0}'
     +'.nfb-s-thumbs{display:flex;gap:8px;margin-top:6px}'
-    +'.nfb-s-thumb{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1.5px solid rgba(255,255,255,.1);border-radius:14px;padding:8px 6px 6px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;overflow:hidden}'
-    +'.nfb-s-thumb.on{border-color:#F5F5F7;background:rgba(255,255,255,.1)}'
+    +'.nfb-s-thumb{position:relative;flex:1;min-width:0;min-height:44px;background:rgba(255,255,255,.04);border:2px solid rgba(255,255,255,.1);border-radius:14px;padding:8px 6px 6px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;overflow:hidden}'
+    +'.nfb-s-thumb.on{border-color:var(--tcol);background:rgba(255,255,255,.1)}'
+    +'.nfb-s-thcheck{position:absolute;top:5px;inset-inline-start:5px;width:18px;height:18px;border-radius:50%;background:var(--tcol);color:#0C0C0F;font-size:12px;font-weight:800;line-height:1;display:none;align-items:center;justify-content:center;z-index:2}'
+    +'.nfb-s-thumb.on .nfb-s-thcheck{display:flex}'
     +'.nfb-s-thwrap{display:block;width:100%;height:46px;overflow:hidden;position:relative;pointer-events:none}'
     +'.nfb-s-thwrap .nfb-host{position:absolute;top:0;left:0;right:0;transform:scale(.46);transform-origin:top right;max-width:none;opacity:1;margin:0;width:216%}'
     +'.nfb-s-thlbl{font-size:12px;font-weight:600;color:rgba(235,235,245,.75)}'
@@ -3257,7 +3272,7 @@ function nfbOpenLooks(){ try{
   nfbEnsureLooksCSS();
   var ex=document.getElementById('nfbLooks'); if(ex)ex.remove();
   var ov=document.createElement('div'); ov.id='nfbLooks'; ov.setAttribute('dir','rtl');
-  ov.innerHTML='<div class="nfb-s-top"><button type="button" class="nfb-s-close" aria-label="סגור">✕</button><h2>נראות הבאנרים</h2></div><div class="nfb-s-body"></div>';
+  ov.innerHTML='<div class="nfb-s-top"><button type="button" class="nfb-s-close" aria-label="סגור">✕</button><div class="nfb-s-ttl"><h2>נראות הבאנרים</h2><div class="nfb-s-help">השינויים נשמרים אוטומטית</div></div><span class="nfb-s-top-saved" id="nfbTopSaved" aria-live="polite"></span></div><div class="nfb-s-body"></div>';
   document.body.appendChild(ov);
   ov.querySelector('.nfb-s-close').onclick=function(){ ov.remove(); };
   nfbRenderLooksBody(ov.querySelector('.nfb-s-body'));
