@@ -164,32 +164,202 @@
     if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting()) && bq[0].ev.level < 3) { setTimeout(pumpBanner, 1500); return; }
     var item = bq.shift(); bShown = item; renderBanner(item.ev, function () { bShown = null; item.done && item.done(); setTimeout(pumpBanner, 180); });
   }
-  function renderBanner(ev, onClose) {
-    var f = ev.family, L = ev.level, warnGreen = (f === 'warn' || f === 'green');
-    var wrap = document.createElement('div'); wrap.className = 'nf-banner nf-l' + L + ' nf-' + f; wrap.setAttribute('dir', 'rtl'); wrap.setAttribute('role', 'alert');
-    var head = document.createElement('div'); head.className = 'nf-b-head';
-    var ic = warnGreen ? iconCircle(f) : orbEl(f);
-    var txt = document.createElement('div'); txt.className = 'nf-b-txt';
-    txt.innerHTML = '<div class="nf-b-title">' + h(ev.title || (prefix(ev) + ' · ')) + '</div><div class="nf-b-body">' + h(ev.body || '') + '</div>';
-    var x = document.createElement('button'); x.className = 'nf-b-x'; x.setAttribute('aria-label', 'סגור'); x.innerHTML = IC.close;
-    head.appendChild(ic); head.appendChild(txt); head.appendChild(x);   // RTL: first child = right -> orb right, X left (per spec)
-    wrap.appendChild(head);
-    var acts = (ev.actions || []).slice(0, 2);
-    if (acts.length) {
-      var row = document.createElement('div'); row.className = 'nf-b-acts';
-      acts.forEach(function (a) { var b = document.createElement('button'); b.className = 'nf-btn ' + (a.primary ? 'nf-btn-pri' : 'nf-btn-sec'); b.textContent = a.label; b.onclick = function (e) { e.stopPropagation(); try { a.action && a.action(ev); } catch (_) { } if (a.navigate) openDeep(ev, true); close(); }; row.appendChild(b); });   // only navigate:true actions deep-link; snooze/דחה/dismiss never navigate
-      wrap.appendChild(row);
+  // ══════════════════════════════════════════════════════════════════════════════════════════════
+  // BANNER LOOKS — a presentation layer ONLY. It changes how a banner LOOKS, never when/why it fires.
+  // The single render function nfbCard(ev,[look]) builds the DOM for 4 types × 3 looks from the SPEC.
+  // It derives the type from existing ev fields (never renames an id), reads vt_banner_looks at EVERY
+  // render (no load-time caching -> a settings change applies to the very next banner, no reload), and
+  // shows a data element only when the event truly carries it (never undefined/NaN/0). Any failure in
+  // type/look/data resolution falls back to the default look for that type; the banner still renders.
+  var NFB_DEF = { gold: '3', lav: '1', cor: '2', grn: '3' };           // spec §4 defaults per type
+  var NFB_GLYPH = {                                                     // spec §6 glyphs (stroke 2, rgb(var(--rgb)))
+    gold: '<path d="M6 8v8M3 10v4M18 8v8M21 10v4M6 12h12"/>',
+    lav: '<path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21h4"/>',
+    cor: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    grn: '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/>'
+  };
+  function nfbGlyph(type, sz) { sz = sz || 24; return '<svg viewBox="0 0 24 24" width="' + sz + '" height="' + sz + '" fill="none" stroke="rgb(var(--rgb))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (NFB_GLYPH[type] || NFB_GLYPH.lav) + '</svg>'; }
+  // event -> type (spec §1). Derived from EXISTING fields: moment (enriched, most reliable), then id prefix,
+  // then trigger/family, then type. Unmapped -> 'lav' (reported). Renames nothing.
+  function nfbType(ev) {
+    try {
+      var id = String((ev && ev.id) || ''), m = (ev && ev.moment) || '', st = (ev && ev.stage) || '', tr = (ev && ev.trigger) || '', fm = (ev && ev.family) || '';
+      var GRN = { pr: 1, summary_now: 1, morning_after: 1, weekly_summary: 1, r_day_summary: 1 };
+      var COR = { rescue: 1, r_miss: 1 };
+      var GOLD = { evening_before: 1, workout_morning: 1, half_hour: 1, card_open: 1, time_to_go: 1, coach_line: 1, rest_end: 1, long_pause: 1 };
+      var LAV = { r_at_time: 1, r_before_time: 1, r_morning_summary: 1, r_evening_before: 1, r_now_card: 1, r_one_today: 1, r_after: 1, bill: 1 };
+      if (GRN[m]) return 'grn'; if (COR[m]) return 'cor'; if (GOLD[m]) return 'gold'; if (LAV[m]) return 'lav';
+      if (/^overdue_/.test(id) || /^r_miss/.test(id) || st === 'overdue' || st === 'rescue') return 'cor';
+      if (/^(tat_|task_|tmorning_|fup_task_|fup_r_|rslot_|rmorning_|bill_|gcal_|evening_|ms_|weekly_)/.test(id)) return 'lav';
+      if (tr === 'green' || fm === 'green') return 'grn';
+      if (tr === 'warn' || fm === 'warn') return 'cor';
+      if (fm === 'gold' || (ev && ev.type === 'workout')) return 'gold';
+      if (fm === 'lav' || (ev && (ev.type === 'task' || ev.type === 'routine' || ev.type === 'bill'))) return 'lav';
+    } catch (_) { }
+    return 'lav';
+  }
+  // look for a type: explicit override wins (settings preview / ev.nfbLook), else vt_banner_looks (READ EVERY
+  // render), else the type default. Missing / invalid / out-of-range (not 1..3) -> default. try/catch (spec §4).
+  function nfbLook(type, override) {
+    var v = override;
+    if (v == null) { try { var s = JSON.parse(localStorage.getItem('vt_banner_looks') || 'null'); if (s && s[type] != null) v = s[type]; } catch (_) { } }
+    v = parseInt(v, 10);
+    if (!(v >= 1 && v <= 3)) v = parseInt(NFB_DEF[type] || '1', 10);
+    return v;
+  }
+  function nfbMs(ev) { try { if (ev && ev.schedAt != null && !isNaN(+ev.schedAt)) return +ev.schedAt; if (ev && ev.time != null && typeof ev.time !== 'object' && !isNaN(+ev.time) && ('' + ev.time).length >= 10) return +ev.time; } catch (_) { } return null; }
+  function nfbHM(ms) { try { var s = new Date(ms).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false }); return /NaN|Invalid/.test(s) ? null : s; } catch (_) { return null; } }
+  // data elements (spec §3) — ONLY what the event really carries. A preview/demo may pass an explicit ev.nfb bag
+  // {chip, arc(0..1), stats:[{s,b}]}; a real event derives a minimal safe set. Nothing fabricated: a missing piece
+  // is omitted (no "0"/undefined/NaN). Validation strips any non-finite arc or empty stat.
+  function nfbData(ev, type) {
+    var d = { chip: null, arc: null, stats: [] };
+    try {
+      var bag = ev && ev.nfb;
+      if (bag && typeof bag === 'object') {
+        if (bag.chip != null && bag.chip !== '' && !/undefined|NaN/.test(String(bag.chip))) d.chip = String(bag.chip);
+        if (typeof bag.arc === 'number' && isFinite(bag.arc)) d.arc = Math.max(0, Math.min(1, bag.arc));
+        if (Array.isArray(bag.stats)) d.stats = bag.stats.filter(function (s) { return s && s.s != null && s.s !== '' && s.b != null && s.b !== '' && !/undefined|NaN/.test(String(s.b)); }).map(function (s) { return { s: String(s.s), b: String(s.b) }; }).slice(0, 3);
+        return d;
+      }
+      var ms = nfbMs(ev), hhmm = ms ? nfbHM(ms) : null;
+      if (type === 'lav') { if (hhmm) { d.chip = hhmm; d.stats.push({ s: 'שעה', b: hhmm }); } }
+      else if (type === 'cor') { if (ms) { var late = Math.round((Date.now() - ms) / 60000); if (late > 0 && isFinite(late)) d.chip = '+' + late + ' דק׳'; } d.arc = 1; }
+      else if (type === 'grn') { d.arc = 1; }
+      else if (type === 'gold') { /* duration/exercises/cell need a lookup the render layer must not do -> omitted unless an ev.nfb bag carries them */ }
+    } catch (_) { }
+    return d;
+  }
+  function nfbSplitTitle(ev) {
+    var t = ''; try { t = strip((ev && ev.title) || ''); } catch (_) { t = ''; }
+    var pf = 'אלפרד'; try { pf = prefix(ev); } catch (_) { }
+    var head = t, i = t.indexOf(' · ');
+    if (i >= 0) { pf = t.slice(0, i); head = t.slice(i + 3); }
+    return { pf: pf, head: head || t || pf };
+  }
+  function nfbEyebrowName(ev, type) { return type === 'gold' ? 'אימון' : type === 'cor' ? 'פספוס' : type === 'grn' ? 'הישג' : (ev && ev.type === 'routine' ? 'שגרה' : 'משימה'); }
+  function nfbWhen(ev, data) { try { if (data && data.chip && /^\d{1,2}:\d{2}$/.test(data.chip)) return data.chip; } catch (_) { } return 'עכשיו'; }
+  function nfbRing(type, arc) {
+    var a = (typeof arc === 'number' && isFinite(arc)) ? Math.max(0, Math.min(1, arc)) : 1, off = (125.66 * (1 - a)).toFixed(2);
+    return '<span class="nfb-ring"><svg class="nfb-ring-track" viewBox="0 0 50 50" width="50" height="50" aria-hidden="true"><circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="3"/><circle class="nfb-ring-arc" cx="25" cy="25" r="20" fill="none" style="stroke:rgb(var(--rgb))" stroke-width="3" stroke-linecap="round" stroke-dasharray="125.66" stroke-dashoffset="' + off + '" transform="rotate(-90 25 25)"/></svg>' + nfbGlyph(type, 22) + '</span>';
+  }
+  function nfbActs(ev) {
+    var acts = ((ev && ev.actions) || []).slice(0, 2); if (!acts.length) return '';
+    var anyPri = acts.some(function (a) { return a.primary; });
+    return '<div class="nfb-acts">' + acts.map(function (a, i) { var cls = (a.primary || (!anyPri && i === 0)) ? 'nfb-b-pri' : 'nfb-b-sec'; return '<button type="button" class="' + cls + '" data-ai="' + i + '">' + h(a.label) + '</button>'; }).join('') + '</div>';
+  }
+  function nfbBuild(ev, type, look, data) {
+    var card = document.createElement('div'); card.className = 'nfb-bn nfb-l' + look + ' nfb-t-' + type; card.setAttribute('dir', 'rtl');
+    var T = nfbSplitTitle(ev), body = h(strip((ev && ev.body) || '')), glyph = nfbGlyph(type, 24), html;
+    if (look === 1) {
+      var chip = (data && data.chip) ? '<span class="nfb-chip">' + h(data.chip) + '</span>' : '';
+      html = '<div class="nfb-rw"><span class="nfb-tile">' + glyph + '</span><div class="nfb-tx"><div class="nfb-tt"><span class="nfb-pf">' + h(T.pf) + ' ·</span> ' + h(T.head) + '</div>' + (body ? '<div class="nfb-bd">' + body + '</div>' : '') + '</div>' + chip + '</div>';
+    } else if (look === 2) {
+      html = '<div class="nfb-rw" style="gap:14px">' + nfbRing(type, data && data.arc) + '<div class="nfb-tx"><div class="nfb-ey"><i></i><span>' + h(nfbEyebrowName(ev, type)) + '</span><span class="nfb-tm">' + h(nfbWhen(ev, data)) + '</span></div><div class="nfb-tt">' + h(T.head) + '</div>' + (body ? '<div class="nfb-bd">' + body + '</div>' : '') + '</div></div>' + nfbActs(ev);
+    } else {
+      var stats = (data && data.stats && data.stats.length) ? '<div class="nfb-stats">' + data.stats.map(function (s) { return '<div><span>' + h(s.s) + '</span><b>' + h(s.b) + '</b></div>'; }).join('') + '</div>' : '';
+      html = '<div class="nfb-ey"><i></i><span>' + h(nfbEyebrowName(ev, type)) + '</span><span class="nfb-tm">' + h(nfbWhen(ev, data)) + '</span></div><div><div class="nfb-tt"><span class="nfb-pf2">' + h(T.pf) + '</span>' + h(T.head) + '</div>' + (body ? '<div class="nfb-bd">' + body + '</div>' : '') + '</div>' + stats + nfbActs(ev);
     }
-    var bar = document.createElement('div'); bar.className = 'nf-b-bar'; wrap.appendChild(bar);
-    document.body.appendChild(wrap);
+    card.innerHTML = html; return card;
+  }
+  function nfbMinimal(ev, type) { var c = document.createElement('div'); c.className = 'nfb-bn nfb-l1 nfb-t-' + (type || 'lav'); c.setAttribute('dir', 'rtl'); var T = nfbSplitTitle(ev); c.innerHTML = '<div class="nfb-rw"><span class="nfb-tile">' + nfbGlyph(type || 'lav', 24) + '</span><div class="nfb-tx"><div class="nfb-tt">' + h(T.head) + '</div></div></div>'; return c; }
+  // THE single render function. (ev, [lookOverride]) -> a detached card element. Failsafe (spec §0.3): any throw
+  // in type/look/data/build falls back to the type's default look; a second throw yields a minimal safe card.
+  function nfbCard(ev, lookOverride) {
+    try { nfbEnsureCSS(); } catch (_) { }   // so a standalone preview (settings screen) is styled too; idempotent
+    var type, look, data;
+    try { type = nfbType(ev); } catch (_) { type = 'lav'; }
+    if (lookOverride == null && ev && ev.nfbLook != null) lookOverride = ev.nfbLook;
+    try { look = nfbLook(type, lookOverride); } catch (_) { look = parseInt(NFB_DEF[type] || '1', 10); }
+    try { data = nfbData(ev, type); } catch (_) { data = { chip: null, arc: null, stats: [] }; }
+    try { return nfbBuild(ev, type, look, data); }
+    catch (_) { try { return nfbBuild(ev, type, parseInt(NFB_DEF[type] || '1', 10), { chip: null, arc: null, stats: [] }); } catch (e) { return nfbMinimal(ev, type); } }
+  }
+  // CSS (spec §5, nfb- prefix) injected once from the render layer — no change to style.css.
+  function nfbEnsureCSS() {
+    try {
+      if (document.getElementById('nfb-css')) return;
+      var st = document.createElement('style'); st.id = 'nfb-css';
+      st.textContent = ''
+        + '.nfb-t-gold{--rgb:216,184,120;--al:#EBD6A6;--f1:#F6E6BE;--f2:#C9A867;--d1:#2B2213;--d2:#14100A;--gl:#2A200C}'
+        + '.nfb-t-lav{--rgb:169,159,216;--al:#CFC8EE;--f1:#E6E1FA;--f2:#A296D6;--d1:#26213F;--d2:#121020;--gl:#1C1640}'
+        + '.nfb-t-cor{--rgb:217,139,115;--al:#EFB9A6;--f1:#F8D2C4;--f2:#D08068;--d1:#3B2019;--d2:#1A0F0C;--gl:#2E130A}'
+        + '.nfb-t-grn{--rgb:134,184,154;--al:#BFE0CC;--f1:#D8F0E0;--f2:#78AA8B;--d1:#15291F;--d2:#0A1510;--gl:#0C2216}'
+        + '.nfb-bn{position:relative;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;font-variant-numeric:tabular-nums;width:100%}'
+        + '.nfb-bn:after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;background:linear-gradient(145deg,rgba(255,255,255,.5),rgba(255,255,255,.08) 34%,rgba(var(--rgb),.06) 62%,rgba(var(--rgb),.5));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}'
+        + '.nfb-rw{display:flex;align-items:center;gap:12px}'
+        + '.nfb-tx{flex:1;min-width:0}'
+        + '.nfb-pf{color:rgb(var(--rgb))}'
+        + '.nfb-tile{position:relative;width:42px;height:42px;border-radius:13px;flex:none;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,rgba(var(--rgb),.3),rgba(var(--rgb),.05));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 4px 12px rgba(0,0,0,.35)}'
+        + '.nfb-tile svg{filter:drop-shadow(0 0 6px rgba(var(--rgb),.7))}'
+        + '.nfb-ring{position:relative;width:50px;height:50px;flex:none;display:flex;align-items:center;justify-content:center}'
+        + '.nfb-ring svg.nfb-ring-track{position:absolute;inset:0}'
+        + '.nfb-ring .nfb-ring-arc{filter:drop-shadow(0 0 6px rgba(var(--rgb),.7))}'
+        + '.nfb-ey{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:700;letter-spacing:.6px;color:rgb(var(--rgb))}'
+        + '.nfb-ey i{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;flex:none}'
+        + '.nfb-ey .nfb-tm{margin-right:auto;color:rgba(235,235,245,.5);font-weight:600;letter-spacing:0;font-size:12px}'
+        + '.nfb-chip{align-self:center;flex:none;font-size:12px;font-weight:650;padding:4px 10px;border-radius:999px;color:var(--al);background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16)}'
+        + '.nfb-b-pri{min-height:44px;height:44px;padding:0 20px;border-radius:22px;border:0;font-family:inherit;font-size:15px;font-weight:650;cursor:pointer;background:linear-gradient(180deg,var(--f1),var(--f2));color:var(--gl);box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 6px 16px rgba(var(--rgb),.22)}'
+        + '.nfb-b-sec{min-height:44px;height:44px;padding:0 18px;border-radius:22px;border:0;font-family:inherit;font-size:15px;font-weight:600;cursor:pointer;background:rgba(255,255,255,.08);color:#F5F5F7;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.18)}'
+        + '.nfb-l1{padding:12px 14px;border-radius:22px;background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.02)),rgba(34,34,38,.7);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);box-shadow:0 12px 30px rgba(0,0,0,.5)}'
+        + '.nfb-l1 .nfb-tt{font-size:15px;font-weight:650;color:#F5F5F7;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+        + '.nfb-l1 .nfb-bd{font-size:13.5px;color:rgba(235,235,245,.6);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+        + '.nfb-l2{padding:14px;gap:12px;border-radius:26px;background:radial-gradient(120% 100% at 100% 0%,rgba(var(--rgb),.2),rgba(var(--rgb),0) 60%),linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02)),rgba(30,30,34,.74);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);box-shadow:0 14px 36px rgba(0,0,0,.5)}'
+        + '.nfb-l2 .nfb-tt{font-size:17px;font-weight:650;color:#F5F5F7;line-height:1.25;margin-top:5px}'
+        + '.nfb-l2 .nfb-bd{font-size:14px;color:rgba(235,235,245,.64);margin-top:2px;line-height:1.4}'
+        + '.nfb-l2 .nfb-acts{display:flex;gap:8px}.nfb-l2 .nfb-acts .nfb-b-pri{flex:1.3}.nfb-l2 .nfb-acts .nfb-b-sec{flex:1}'
+        + '.nfb-l3{padding:18px;gap:14px;border-radius:30px;background:radial-gradient(90% 80% at 100% 0%,rgba(var(--rgb),.3),rgba(var(--rgb),0) 62%),linear-gradient(160deg,var(--d1),var(--d2));box-shadow:0 22px 48px rgba(0,0,0,.55),0 0 0 .5px rgba(0,0,0,.6)}'
+        + '.nfb-l3:before{content:"";position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(rgba(255,255,255,.1) 1px,transparent 1.3px);background-size:10px 10px;-webkit-mask-image:linear-gradient(205deg,#000,transparent 52%);mask-image:linear-gradient(205deg,#000,transparent 52%)}'
+        + '.nfb-l3 > *{position:relative}'
+        + '.nfb-l3 .nfb-tt{font-size:27px;font-weight:700;line-height:1.1;margin-top:8px;background:linear-gradient(180deg,var(--f1),var(--f2));-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}'
+        + '.nfb-l3 .nfb-tt .nfb-pf2{font-size:15px;font-weight:600;-webkit-text-fill-color:rgba(235,235,245,.7);color:rgba(235,235,245,.7);display:block;margin-bottom:3px}'
+        + '.nfb-l3 .nfb-bd{font-size:14.5px;color:rgba(235,235,245,.7);margin-top:6px;line-height:1.4}'
+        + '.nfb-l3 .nfb-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding-top:12px;border-top:.5px solid rgba(255,255,255,.14)}'
+        + '.nfb-l3 .nfb-stats div span{display:block;font-size:11px;color:rgba(235,235,245,.5);letter-spacing:.3px}'
+        + '.nfb-l3 .nfb-stats div b{display:block;font-size:15px;font-weight:650;color:#F5F5F7;margin-top:1px}'
+        + '.nfb-l3 .nfb-acts{display:flex;align-items:center;gap:8px}.nfb-l3 .nfb-acts .nfb-b-pri{flex:1.4;height:48px;min-height:48px;border-radius:24px}.nfb-l3 .nfb-acts .nfb-b-sec{flex:1;height:48px;min-height:48px;border-radius:24px}'
+        // positioned slide host + close affordance (placement/timing identical to the old .nf-banner)
+        + '.nfb-host{position:fixed;top:calc(env(safe-area-inset-top,0px) + 8px);left:12px;right:12px;z-index:9000;max-width:468px;margin:0 auto;transform:translateY(-130%);transition:transform .28s cubic-bezier(.2,.9,.3,1),opacity .2s;opacity:0}'
+        + '.nfb-host.on{transform:none;opacity:1}.nfb-host.out{transform:translateY(-130%);opacity:0}'
+        + '.nfb-x{position:absolute;top:8px;inset-inline-start:8px;width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.07);color:#F5F5F7;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:4;padding:0}'
+        + '.nfb-x svg{width:17px;height:17px}'
+        + '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.nfb-l1,.nfb-l2{background:rgba(30,30,34,.96)}}'
+        + '@media (prefers-reduced-motion:reduce){.nfb-host{transition:none}}';
+      (document.head || document.documentElement).appendChild(st);
+    } catch (_) { }
+  }
+  // demo/preview sample events (used by the settings screen "שלח דוגמה" + thumbnails; __demo__ -> recordCenter skips)
+  var NFB_SAMPLE = {
+    gold: { type: 'workout', moment: 'time_to_go', voice: 'coach', family: 'gold', title: 'המאמן · הגיע הזמן', body: 'גב וכתפיים', entity: { id: '__demo__', label: 'אימון' }, actions: [{ label: 'התחל', primary: true }, { label: 'דחה ב-15 דק׳' }], nfb: { chip: '52 דק׳', arc: 1, stats: [{ s: 'משך', b: '52 דק׳' }, { s: 'תרגילים', b: '6' }, { s: 'תא', b: '214' }] } },
+    lav: { type: 'task', moment: 'r_at_time', voice: 'assistant', family: 'lav', title: 'אלפרד · זה הזמן', body: 'עריכת וידאו בקלוד', entity: { id: '__demo__', label: 'משימה' }, actions: [{ label: 'בוצע', primary: true }, { label: 'דחה לשעה' }], nfb: { chip: '09:00', arc: 0.68, stats: [{ s: 'שעה', b: '09:00' }, { s: 'יום', b: 'שלישי' }, { s: 'קטגוריה', b: 'מקצועי' }] } },
+    cor: { type: 'task', moment: 'r_miss', voice: 'assistant', trigger: 'warn', family: 'warn', title: 'אלפרד · פספסת', body: 'מדיטציה', entity: { id: '__demo__', label: 'שגרה' }, actions: [{ label: 'עשה עכשיו', primary: true }, { label: 'דלג' }], nfb: { chip: '+45 דק׳', arc: 1, stats: [{ s: 'היה ב', b: '08:00' }, { s: 'איחור', b: '45 דק׳' }, { s: 'קטגוריה', b: 'אישי' }] } },
+    grn: { type: 'workout', moment: 'pr', voice: 'coach', trigger: 'green', family: 'green', title: 'המאמן · שיא חדש', body: 'משיכה בכבל', entity: { id: '__demo__', label: 'הישג' }, actions: [{ label: 'מעולה', primary: true }, { label: 'הצג' }], nfb: { chip: '+2.5 ק״ג', arc: 1, stats: [{ s: 'משקל', b: '62.5 ק״ג' }, { s: 'חזרות', b: '9' }, { s: 'שיפור', b: '+2.5' }] } }
+  };
+  // "שלח דוגמה": a real transient banner for a type+look, rendered by the SAME render function — but it BYPASSES
+  // notify()/_notify(), so it writes NO ledger row, NO center item, and never touches the show-once guard of real
+  // events (spec §4 / acceptance 7). It is only the slot-1 banner() queue + renderBanner.
+  function previewBanner(type, look) {
+    try { var base = NFB_SAMPLE[type] || NFB_SAMPLE.lav; var ev = Object.assign({}, base, { id: 'nfbdemo_' + type, level: 2 }); if (look != null) ev.nfbLook = look; return banner(ev); } catch (_) { return Promise.resolve(); }
+  }
+
+  function renderBanner(ev, onClose) {
+    nfbEnsureCSS();
+    var host = document.createElement('div'); host.className = 'nfb-host'; host.setAttribute('dir', 'rtl'); host.setAttribute('role', 'alert');
+    var card; try { card = nfbCard(ev); } catch (_) { card = nfbMinimal(ev, 'lav'); }   // look read at render time (no cache); failsafe -> still a card
+    host.appendChild(card);
+    var x = document.createElement('button'); x.type = 'button'; x.className = 'nfb-x'; x.setAttribute('aria-label', 'סגור'); x.innerHTML = IC.close; host.appendChild(x);
+    document.body.appendChild(host);
     var hideT = 0, closed = false;
-    function close() { if (closed) return; closed = true; clearTimeout(hideT); wrap.classList.remove('on'); wrap.classList.add('out'); setTimeout(function () { try { wrap.remove(); } catch (_) { } onClose && onClose(); }, 300); }
-    requestAnimationFrame(function () { wrap.classList.add('on'); bar.style.transition = 'transform 6s linear'; requestAnimationFrame(function () { bar.style.transform = 'scaleX(0)'; }); });
+    function close() { if (closed) return; closed = true; clearTimeout(hideT); host.classList.remove('on'); host.classList.add('out'); setTimeout(function () { try { host.remove(); } catch (_) { } onClose && onClose(); }, 300); }
+    // buttons are the event's existing actions (SAME handlers as before): a.action(ev), navigate -> openDeep, then close
+    var acts = (ev.actions || []).slice(0, 2);
+    try { card.querySelectorAll('[data-ai]').forEach(function (b) { var a = acts[+b.getAttribute('data-ai')]; if (!a) return; b.onclick = function (e) { e.stopPropagation(); try { a.action && a.action(ev); } catch (_) { } if (a.navigate) openDeep(ev, true); close(); }; }); } catch (_) { }
+    requestAnimationFrame(function () { host.classList.add('on'); });
     x.onclick = function (e) { e.stopPropagation(); close(); };
-    wrap.onclick = function () { openDeep(ev, true); close(); };
-    // swipe up to dismiss
-    var sy = null; wrap.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; }, { passive: true });
-    wrap.addEventListener('touchmove', function (e) { if (sy == null) return; var dy = e.touches[0].clientY - sy; if (dy < -40) { sy = null; close(); } }, { passive: true });
+    host.onclick = function () { openDeep(ev, true); close(); };
+    // swipe up to dismiss (unchanged)
+    var sy = null; host.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; }, { passive: true });
+    host.addEventListener('touchmove', function (e) { if (sy == null) return; var dy = e.touches[0].clientY - sy; if (dy < -40) { sy = null; close(); } }, { passive: true });
     hideT = setTimeout(close, 6000);                      // stays 6s
   }
 
@@ -406,6 +576,9 @@
     return { title: strip(pre + ' · ' + (label || '')).slice(0, 40), body: strip(fact || '').slice(0, 90) };
   }
 
-  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, enabled: enabled, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, s8: s8, strip: strip, _IC: IC };
+  root.Notify = { notify: notify, fire: fire, ledger: ledger, banner: banner, sheet: sheet, pinned: pinned, refreshPinned: refreshPinned, badge: refreshBadge, syncOnOpen: syncOnOpen, enabled: enabled, schedulerTick: schedulerTick, moments: moments, home: NotifyHome, cancelPush: cancelPush, MOMENTS: MOMENTS, inQuiet: inQuiet, s8: s8, strip: strip, _IC: IC,
+    // banner-looks presentation layer (spec): the single render fn + helpers, used by the settings screen + proofs
+    bannerType: nfbType, bannerLook: nfbLook, renderBannerCard: nfbCard, previewBanner: previewBanner, bannerLookDefaults: NFB_DEF,
+    bannerSample: function (t) { var s = NFB_SAMPLE[t] || NFB_SAMPLE.lav; try { return JSON.parse(JSON.stringify(s)); } catch (_) { return s; } } };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Notify;
 })(typeof self !== 'undefined' ? self : this);

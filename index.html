@@ -543,6 +543,15 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
         </div>
         <label class="rtoggle"><input type="checkbox" id="nf-v53-toggle" checked onchange="toggleNotifV53(this.checked)"><span class="rtoggle-sl"></span></label>
       </div>
+      <!-- banner-looks: opens the "נראות הבאנרים" screen (presentation only — never changes when/why a banner fires) -->
+      <div class="settings-row" onclick="nfbOpenLooks()">
+        <div class="settings-row-ico" style="background:rgba(216,184,120,.18);color:#D8B878">🎨</div>
+        <div class="settings-row-body">
+          <div class="settings-row-title">נראות הבאנרים</div>
+          <div class="settings-row-sub">בחר לכל סוג התראה את הסגנון: שקט, פעולה או בולט</div>
+        </div>
+        <div class="settings-row-arrow">›</div>
+      </div>
       <!-- H4: dev-only tools collapsed into one group at the bottom -->
       <details class="settings-dev">
         <summary class="settings-row" style="cursor:pointer;list-style:none"><div class="settings-row-body"><div class="settings-row-title">כלי פיתוח</div><div class="settings-row-sub">בדיקות v2 ולוג debug — למפתחים</div></div><div class="settings-row-arrow">›</div></summary>
@@ -3180,6 +3189,80 @@ function nfSendAll(){
   seq.forEach((mo,i)=>setTimeout(()=>{try{nfSendExample(mo,'both');}catch(_){}},i*20000));
 }
 window.nfSendExample=nfSendExample;window.nfSendAll=nfSendAll;
+// ── "נראות הבאנרים" — the banner-looks settings screen (presentation only; writes vt_banner_looks). Live preview,
+// three thumbnails and "שלח דוגמה" all render through the SAME render function (Notify.renderBannerCard / previewBanner).
+const NFB_TYPES=[['gold','אימון','#D8B878'],['lav','משימות ושגרות','#A99FD8'],['cor','פספוס','#D98B73'],['grn','הישג','#86B89A']];
+const NFB_LOOK_NAMES={1:'שקט',2:'פעולה',3:'בולט'};
+function nfbLooksWrite(type,look){ try{ var s={}; try{s=JSON.parse(localStorage.getItem('vt_banner_looks')||'{}')||{};}catch(_){s={};} s.v=1; s[type]=String(look); localStorage.setItem('vt_banner_looks',JSON.stringify(s)); }catch(_){} }
+function nfbLooksSetAll(look){ try{ var s={v:1}; NFB_TYPES.forEach(function(t){s[t[0]]=String(look);}); localStorage.setItem('vt_banner_looks',JSON.stringify(s)); }catch(_){} }
+function nfbLooksReset(){ try{ var d=(window.Notify&&Notify.bannerLookDefaults)||{gold:'3',lav:'1',cor:'2',grn:'3'}; localStorage.setItem('vt_banner_looks',JSON.stringify({v:1,gold:d.gold,lav:d.lav,cor:d.cor,grn:d.grn})); }catch(_){} }
+function nfbCurLook(type){ try{ return (window.Notify&&Notify.bannerLook)?Notify.bannerLook(type):1; }catch(_){ return 1; } }
+function nfbMountPreview(box,type,look){ try{ box.innerHTML=''; if(!(window.Notify&&Notify.renderBannerCard))return; var ev=Notify.bannerSample(type); var card=Notify.renderBannerCard(ev,look); box.appendChild(card); }catch(_){} }
+function nfbRenderLooksBody(root){
+  if(!(window.Notify&&Notify.renderBannerCard)){ root.innerHTML='<div style="padding:20px;color:#bbb">מערכת ההתראות לא נטענה.</div>'; return; }
+  var cur0=nfbCurLook(NFB_TYPES[0][0]);
+  var html='<div class="nfb-s-kit"><span class="nfb-s-kit-lbl">ערכה מהירה</span>';
+  [1,2,3].forEach(function(l){ html+='<button type="button" class="nfb-s-kitb" data-kit="'+l+'">'+NFB_LOOK_NAMES[l]+'</button>'; });
+  html+='</div>';
+  NFB_TYPES.forEach(function(t){ var type=t[0],cur=nfbCurLook(type);
+    html+='<div class="nfb-s-card" data-type="'+type+'">'
+      +'<div class="nfb-s-hd"><span class="nfb-s-dot" style="background:'+t[2]+'"></span><span class="nfb-s-name">'+t[1]+'</span>'
+      +'<button type="button" class="nfb-s-demo" data-demo="'+type+'">שלח דוגמה</button></div>'
+      +'<div class="nfb-s-prev" data-prev="'+type+'"></div>'
+      +'<div class="nfb-s-thumbs">';
+    [1,2,3].forEach(function(l){ html+='<button type="button" class="nfb-s-thumb'+(l===cur?' on':'')+'" data-type="'+type+'" data-look="'+l+'"><span class="nfb-s-thwrap" data-thumb="'+type+'-'+l+'"></span><span class="nfb-s-thlbl">'+NFB_LOOK_NAMES[l]+'</span></button>'; });
+    html+='</div></div>';
+  });
+  html+='<button type="button" class="nfb-s-reset" id="nfbResetBtn">החזר הכול לברירת מחדל</button>';
+  root.innerHTML=html;
+  // mount live previews + thumbnails (same render fn)
+  NFB_TYPES.forEach(function(t){ var type=t[0];
+    nfbMountPreview(root.querySelector('[data-prev="'+type+'"]'),type,nfbCurLook(type));
+    [1,2,3].forEach(function(l){ nfbMountPreview(root.querySelector('[data-thumb="'+type+'-'+l+'"]'),type,l); });
+  });
+  // wire thumbnails -> write + re-render that type only (render-time resolution: the next real banner uses it)
+  root.querySelectorAll('.nfb-s-thumb').forEach(function(b){ b.onclick=function(){ var type=b.getAttribute('data-type'),look=+b.getAttribute('data-look'); nfbLooksWrite(type,look);
+    root.querySelectorAll('.nfb-s-thumb[data-type="'+type+'"]').forEach(function(x){ x.classList.toggle('on',+x.getAttribute('data-look')===look); });
+    nfbMountPreview(root.querySelector('[data-prev="'+type+'"]'),type,look); try{toast(NFB_TYPES.filter(function(t){return t[0]===type;})[0][1]+' · '+NFB_LOOK_NAMES[look]);}catch(_){} }; });
+  // "שלח דוגמה": a REAL banner via previewBanner -> no ledger write, no center item, no show-once effect
+  root.querySelectorAll('.nfb-s-demo').forEach(function(b){ b.onclick=function(e){ e.stopPropagation(); var type=b.getAttribute('data-demo'); try{ Notify.previewBanner(type,nfbCurLook(type)); }catch(_){} }; });
+  // quick-kit: one look for all
+  root.querySelectorAll('.nfb-s-kitb').forEach(function(b){ b.onclick=function(){ var look=+b.getAttribute('data-kit'); nfbLooksSetAll(look); nfbRenderLooksBody(root); try{toast('כל הסוגים · '+NFB_LOOK_NAMES[look]);}catch(_){} }; });
+  var rb=root.querySelector('#nfbResetBtn'); if(rb)rb.onclick=function(){ nfbLooksReset(); nfbRenderLooksBody(root); try{toast('הוחזר לברירת המחדל');}catch(_){} };
+}
+function nfbEnsureLooksCSS(){ if(document.getElementById('nfb-looks-css'))return; var st=document.createElement('style'); st.id='nfb-looks-css';
+  st.textContent='#nfbLooks{position:fixed;inset:0;z-index:8000;background:#0C0C0F;color:#F5F5F7;display:flex;flex-direction:column;overflow:hidden}'
+    +'#nfbLooks .nfb-s-top{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 12px;border-bottom:.5px solid rgba(255,255,255,.1);flex:none}'
+    +'#nfbLooks .nfb-s-top h2{font-size:18px;font-weight:700;margin:0;flex:1}'
+    +'#nfbLooks .nfb-s-close{width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.08);color:#F5F5F7;font-size:20px;cursor:pointer}'
+    +'#nfbLooks .nfb-s-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px 16px calc(env(safe-area-inset-bottom,0px) + 28px)}'
+    +'.nfb-s-kit{display:flex;align-items:center;gap:8px;margin-bottom:18px}.nfb-s-kit-lbl{font-size:13px;color:rgba(235,235,245,.6);margin-left:auto}'
+    +'.nfb-s-kitb{flex:none;padding:8px 14px;min-height:40px;border-radius:14px;border:.5px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#F5F5F7;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}'
+    +'.nfb-s-card{background:rgba(255,255,255,.03);border:.5px solid rgba(255,255,255,.08);border-radius:20px;padding:14px;margin-bottom:16px}'
+    +'.nfb-s-hd{display:flex;align-items:center;gap:8px;margin-bottom:12px}.nfb-s-dot{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}.nfb-s-name{font-size:15px;font-weight:650;flex:1}'
+    +'.nfb-s-demo{flex:none;padding:7px 14px;min-height:40px;border-radius:999px;border:.5px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#F5F5F7;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}'
+    +'.nfb-s-prev{position:relative;padding:4px 0 8px;min-height:60px;pointer-events:none}'
+    +'.nfb-s-prev .nfb-host{position:static;max-width:none;transform:none;opacity:1;margin:0}'
+    +'.nfb-s-thumbs{display:flex;gap:8px;margin-top:6px}'
+    +'.nfb-s-thumb{flex:1;min-width:0;background:rgba(255,255,255,.04);border:1.5px solid rgba(255,255,255,.1);border-radius:14px;padding:8px 6px 6px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;overflow:hidden}'
+    +'.nfb-s-thumb.on{border-color:#F5F5F7;background:rgba(255,255,255,.1)}'
+    +'.nfb-s-thwrap{display:block;width:100%;height:46px;overflow:hidden;position:relative;pointer-events:none}'
+    +'.nfb-s-thwrap .nfb-host{position:absolute;top:0;left:0;right:0;transform:scale(.46);transform-origin:top right;max-width:none;opacity:1;margin:0;width:216%}'
+    +'.nfb-s-thlbl{font-size:12px;font-weight:600;color:rgba(235,235,245,.75)}'
+    +'.nfb-s-reset{width:100%;min-height:48px;margin-top:4px;border-radius:16px;border:.5px solid rgba(217,139,115,.4);background:rgba(217,139,115,.1);color:#EFB9A6;font-family:inherit;font-size:15px;font-weight:600;cursor:pointer}';
+  (document.head||document.documentElement).appendChild(st);
+}
+function nfbOpenLooks(){ try{
+  try{ if(document.getElementById('settingsSheet')&&document.getElementById('settingsSheet').classList.contains('on')&&typeof closeSettings==='function')closeSettings(); }catch(_){}
+  nfbEnsureLooksCSS();
+  var ex=document.getElementById('nfbLooks'); if(ex)ex.remove();
+  var ov=document.createElement('div'); ov.id='nfbLooks'; ov.setAttribute('dir','rtl');
+  ov.innerHTML='<div class="nfb-s-top"><button type="button" class="nfb-s-close" aria-label="סגור">✕</button><h2>נראות הבאנרים</h2></div><div class="nfb-s-body"></div>';
+  document.body.appendChild(ov);
+  ov.querySelector('.nfb-s-close').onclick=function(){ ov.remove(); };
+  nfbRenderLooksBody(ov.querySelector('.nfb-s-body'));
+}catch(e){ try{toast('נראות: '+(e&&e.message));}catch(_){} } }
+window.nfbOpenLooks=nfbOpenLooks;
 // fix5/decision2: ONE read accessor over BOTH settings stores (no storage migration). Workout moments read the workout
 // notif store (WorkoutHome.readNotif); task/routine moments read notifSettings. Settings UI keeps writing the existing stores.
 function nfPref(momentId){
