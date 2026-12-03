@@ -1935,6 +1935,7 @@ async function notifV2BootSync(){
 function _v2RouteAction(action,type,id){
   console.log('[v2:route] action=',action,'type=',type,'id=',id);
   if(!action||!type||id==null||id===''){console.warn('[v2:route] missing fields, aborting');return false;}
+  if(action==='done'){try{nfComplete(type,id);}catch(e){console.error('[v2:route] done failed',e);}return true;}   // v70: push-click / deep-link "done" funnels through the one completion path
   if(action==='snooze'){
     if(type==='task'){
       const tid=+id;const found=(typeof tasks!=='undefined'?tasks:[]).find(x=>x.id===tid);
@@ -2225,7 +2226,7 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{nfReconcileCompletions();}catch(_){}},700);setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
   setTimeout(()=>{try{nfMissedScan();}catch(_){}},6500);}   // fix4: scan missed on open (never-deleted instances get the decision sheet)
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
@@ -2762,7 +2763,7 @@ function buildSmartPushBatch(windowMs){
     routines.filter(r=>r.enabled && isWorkoutRoutine(r) && !(r.kind==='workout' && r.programId)).forEach(r=>{
       const rid=r.id, um=(r.wkUnlockMin!=null?r.wkUnlockMin:30);
       (liveRoutineInstances(r)||[]).forEach(i=>{
-        const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt))return;
+        const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // v70 guard: completed session (even if completedDates linking failed) emits no journey -> no missed/rescue
         const start=new Date(dt), P={type:'workout',id:rid+'__'+dt};
         const morn=new Date(start);morn.setHours(_mo[0],_mo[1],0,0);
         const eve=new Date(start.getTime()-86400000);eve.setHours(_ev[0],_ev[1],0,0);
@@ -3046,12 +3047,78 @@ function nfMissedBacklog(items){
   try{ Notify.fire('r_miss',{ type:'workout', trigger:'warn', level:1, entity:{id:'missed_backlog'}, time:_ymd(new Date())+':backlog', title:'אלפרד · אימונים ישנים', body:'יש '+items.length+' אימונים ישנים שלא בוצעו.', deepLink:null,
     actions:[{label:'סמן כדולגו',primary:true,deep:false,action:function(){ items.forEach(function(o){ if(o.kind==='task'){var t=tasks.find(function(x){return String(x.id)===String(o.routineId);});if(t)t.skipped=true;}else nfMissedResolveSkip(o.routineId,o.dateStr); }); try{save();}catch(_){} try{toast(items.length+' סומנו כדולגו');}catch(_){} }}] }); }catch(_){}
 }
+// ── v70: completion consistency — ONE path per entity, every entry point funnels here (or through the setters below) ──
+// A completed workout SESSION counts as done for its routine+date even if the planned-instance link FAILED (symptom A).
+function nfSessionDone(rid,dateStr){
+  try{ if(dateStr==null)return false; var day=String(dateStr).slice(0,10);
+    var sx=JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'); if(!Array.isArray(sx))return false;
+    return sx.some(function(s){return s&&!s.test&&s.source!=='test'&&String(s.routineId)===String(rid)&&String(s.dateStr||s.date||'').slice(0,10)===day;});
+  }catch(_){return false;}
+}
+window.nfSessionDone=nfSessionDone;
+// is THIS occurrence done via ANY signal — task.completed | completedDates | a matching completed session (link-agnostic)?
+function nfOccurrenceDone(type,id,dateStr){
+  try{ if(type==='task'){var t=(tasks||[]).find(function(x){return String(x.id)===String(id);});return !!(t&&t.completed);}
+    var r=routines.find(function(x){return String(x.id)===String(id);});
+    if(r&&(r.completedDates||[]).indexOf(dateStr)>-1)return true;
+    return nfSessionDone(id,dateStr);
+  }catch(_){return false;}
+}
+window.nfOccurrenceDone=nfOccurrenceDone;
+// resolve the occurrence's stale notification-center + ledger rows — kept as history, marked read/done, never deleted.
+function nfResolveOccurrence(type,id,dateStr){
+  try{
+    var idS=String(id), day=dateStr!=null?String(dateStr).slice(0,10):'';
+    var hit=function(s){ s=String(s||''); if(type==='task')return /(^|[_|])(task|tat|tmorning|fup_task|overdue)_/.test(s)&&s.indexOf('_'+idS)>-1; return s.indexOf(idS)>-1&&(!day||s.indexOf(day)>-1); };
+    if(window.WkInbox&&WkInbox.list&&WkInbox.markRead)WkInbox.list().then(function(rows){(rows||[]).forEach(function(it){ if(hit(it.id)||hit(it.eventId))WkInbox.markRead(it.id); });}).catch(function(){});
+    if(window.Notify&&Notify.ledger&&Notify.ledger.list)Notify.ledger.list().then(function(rows){(rows||[]).forEach(function(r){ if((r.state==='scheduled'||r.state==='sent')&&(hit(r.id)||hit(r.eventId)))Notify.ledger.mark(r.id,'done'); });}).catch(function(){});
+  }catch(_){}
+}
+window.nfResolveOccurrence=nfResolveOccurrence;
+// THE completion entry. Every entry point (Home tick, banner בוצע, decision sheet, center action, push click, deep link,
+// workout finish, voice) ends here or in toggleDone/toggleRoutineComplete — which set done, re-render, reschedule (the
+// existing cancel path drops every pending at-time/before/follow-up/missed/rescue of the occurrence) and resolve rows.
+function nfComplete(type,rawId){
+  try{
+    if(type==='task'){var t=(tasks||[]).find(function(x){return String(x.id)===String(rawId);}); if(t&&!t.completed&&typeof toggleDone==='function')toggleDone(t.id); return true;}
+    var parts=String(rawId).split('__'), rid=parts[0], ds=parts.slice(1).join('__');
+    var r=routines.find(function(x){return String(x.id)===String(rid);});
+    if(r&&ds&&(r.completedDates||[]).indexOf(ds)===-1&&typeof toggleRoutineComplete==='function')toggleRoutineComplete(rid,ds,{silent:true});
+    return true;
+  }catch(e){console.warn('[nf:complete]',e);return false;}
+}
+window.nfComplete=nfComplete;
+// v70 (symptom A): on load, backfill completedDates from completed SESSIONS whose planned-instance link failed. Last 14
+// days, idempotent (only adds a missing date), non-destructive (never touches session data). For each reconciled
+// occurrence: resolve stale missed center/ledger rows, and (via reschedule) cancel its scheduled missed push. Logged to
+// the console and window.__nfReconcileLog (diagnostic screen).
+function nfReconcileCompletions(){
+  try{
+    var now=Date.now(), from=now-14*86400000, log=[], touched=false;
+    (routines||[]).forEach(function(r){ if(!r)return;
+      (listRoutineInstances(r)||[]).forEach(function(i){
+        var dt=i.dt; if(!dt||i.skipped)return; var ms=+new Date(dt); if(isNaN(ms)||ms<from||ms>now)return;
+        if(!i.completed && (r.completedDates||[]).indexOf(dt)===-1 && nfSessionDone(r.id,dt)){
+          if(!r.completedDates)r.completedDates=[]; r.completedDates.push(dt); touched=true;
+          var kind=r.kind==='workout'?'workout':'routine';
+          log.push(kind+' '+r.id+'@'+String(dt).slice(0,16)+' → done (matched a completed session)');
+          try{nfResolveOccurrence(kind,r.id,dt);}catch(_){}
+        }
+      });
+    });
+    if(touched){ saveRoutines(); try{render();}catch(_){} try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){} }   // re-render clears the open/missed Home card; reschedule cancels scheduled missed pushes
+    (log.length?log:['אין התאמות']).forEach(function(m){console.log('[nf:reconcile] '+m);});
+    window.__nfReconcileLog=(window.__nfReconcileLog||[]).concat(log);
+    return log;
+  }catch(e){console.warn('[nf:reconcile]',e);return [];}
+}
+window.nfReconcileCompletions=nfReconcileCompletions;
 function nfMissedScan(){
   if(!(window.Notify&&Notify.enabled())||document.hidden)return;
   if(!nfMomentEnabled('missed'))return;
   var now=Date.now(), recent=[], backlog=[];
   function add(o,end){ if(now-end<=2*86400000)recent.push(o); else backlog.push(o); }
-  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed)return; var end=+new Date(inst.datetime)+((inst.duration||60)*60000);
+  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed||nfSessionDone(inst.routineId,inst.dateStr))return; var end=+new Date(inst.datetime)+((inst.duration||60)*60000);   // v70 guard: a completed session (link may have failed) is never "missed"
     if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return; var r=routines.find(function(x){return String(x.id)===String(inst.routineId);});
     add({kind:(r&&r.kind==='workout')?'workout':'routine',routineId:inst.routineId,dateStr:inst.dateStr,text:inst.text,datetime:+new Date(inst.datetime),duration:inst.duration},end); }); }catch(_){}
   try{ (tasks||[]).forEach(function(t){ if(t.completed||t.skipped||!t.datetime)return; var end=+new Date(t.datetime); if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return;
@@ -3864,7 +3931,7 @@ async function syncAllPending(){
 }
 function save(){localStorage.setItem('vt2',JSON.stringify(tasks));updateBadge();try{shadowTasks();}catch(e){console.error('[notif_state] shadowTasks in save() threw',e);notifV2BumpWriteFailure();}}
 function toggleDone(id){const t=tasks.find(x=>x.id===id);if(t){const wasComp=t.completed;t.completed=!t.completed;vibrate(8);save();
-  if(t.completed){try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}}   // addendum 9: task done -> reschedule + cleanupPushServer cancels its pending push now
+  if(t.completed){try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}try{nfResolveOccurrence('task',t.id);}catch(_){}}   // addendum 9: task done -> reschedule + cleanupPushServer cancels its pending push now; v70: resolve stale center/ledger rows
   if(!wasComp&&t.completed&&t.wasRescheduled&&typeof bumpMissedStat==='function'){try{bumpMissedStat('totalCompletedAfterReschedule','task');delete t.wasRescheduled;save();}catch(_){}}
   render();}}
 function toggleTaskImportant(id){
@@ -5107,6 +5174,7 @@ function toggleRoutineComplete(routineId,dateStr,opts){
     const silent=!!(opts&&opts.silent);                       // the workout summary's effort replaces the energy popup
     r.completedDates.push(dateStr);if(!silent)vibrate([10,30,10]);toast('כל הכבוד! 🎉');
     saveRoutines();
+    try{nfResolveOccurrence(r.kind==='workout'?'workout':'routine',routineId,dateStr);}catch(_){}   // v70: resolve stale center/ledger rows for this occurrence
     // If this instance was a rescheduled make-up, count it toward completedAfterReschedule
     try{
       const inst=Object.values(r.scheduledWeeks||{}).flat().find(it=>(typeof it==='object'?it.dt:it)===dateStr);
@@ -9244,7 +9312,8 @@ async function executeTool(name,args){
       }
       case 'complete_task':{
         const t=tasks.find(x=>x.id==args.id);if(!t)return{error:'משימה לא נמצאה'};
-        t.completed=true;save();render();return{success:true,text:t.text};
+        if(typeof nfComplete==='function')nfComplete('task',t.id);else{t.completed=true;save();render();}   // v70: voice completion funnels through the one path
+        return{success:true,text:t.text};
       }
       case 'defer_task':{
         const t=tasks.find(x=>x.id==args.id);if(!t)return{error:'לא נמצאה'};

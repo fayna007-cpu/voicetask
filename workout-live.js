@@ -854,13 +854,16 @@
   }
   function isCompleted(rid, ds) { var r = routineOf(rid); return !!(r && (r.completedDates || []).indexOf(ds) > -1); }
   function offerComplete(rec) {
-    var linked = rec.routineId && rec.dateStr && routineOf(rec.routineId), t = !linked && todayWorkoutInstance();
-    if (linked && isCompleted(rec.routineId, rec.dateStr)) return;
-    if (!linked && !t) return;
-    prompt(linked ? S.markQ : S.attachQ, linked ? S.mark : S.attach, linked ? S.notNow : S.without, function () {
-      var rid = linked ? rec.routineId : t.routineId, ds = linked ? rec.dateStr : t.dateStr;
-      if (!linked) patch(KEY_S, [], function (all) { (Array.isArray(all) ? all : []).forEach(function (y) { if (y.id === rec.id) { y.routineId = rid; y.dateStr = ds; } }); return all; });
-      completeRoutine(rid, ds);
+    // v70 (symptom A): a workout finished in the UI must mark its planned instance done through the SAME path as every
+    // other entry point — no manual confirm. If the session is LINKED to an instance, complete it automatically here.
+    var linked = rec.routineId && rec.dateStr && routineOf(rec.routineId);
+    if (linked) { completeRoutine(rec.routineId, rec.dateStr); return; }
+    // UNLINKED (deep-link/link failed): if exactly one open instance exists today, attach + complete (one tap); else leave
+    // it to load-time reconciliation (which matches the saved session to the instance).
+    var t = todayWorkoutInstance(); if (!t) return;
+    prompt(S.attachQ, S.attach, S.without, function () {
+      patch(KEY_S, [], function (all) { (Array.isArray(all) ? all : []).forEach(function (y) { if (y.id === rec.id) { y.routineId = t.routineId; y.dateStr = t.dateStr; } }); return all; });
+      completeRoutine(t.routineId, t.dateStr);
     });
   }
   function completeRoutine(rid, ds) {
