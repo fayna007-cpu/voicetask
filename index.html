@@ -2549,7 +2549,10 @@ function buildSmartPushBatch(windowMs){
       const[mh,mm]=(s.tasks.morningTime||'08:00').split(':').map(Number);
       const morningFire=new Date(taskTime);morningFire.setHours(mh,mm,0,0);
       const isToday=ymd(taskTime)===ymd(now);const isTomorrow=ymd(taskTime)===ymd(new Date(now.getFullYear(),now.getMonth(),now.getDate()+1));
-      if(isToday||isTomorrow){
+      // BUG3a: a same-day task due at/before (morning time + 60 min) would get a "morning reminder" that fires AT or
+      // AFTER the task itself (e.g. task 07:52, morning 08:00) — pointless. Skip it; keep it for tasks later today / tomorrow.
+      const skipMorning=isToday && (+taskTime <= +morningFire + 60*60000);
+      if((isToday||isTomorrow) && !skipMorning){
         queue('tmorning_'+t.id,'📌 תזכורת: '+t.text,`${isToday?'היום':' מחר'} בשעה ${fmt(taskTime)} ⏰`,morningFire);
       }
     }
@@ -2577,7 +2580,10 @@ function buildSmartPushBatch(windowMs){
       const[mh,mm]=(s.routines.morningTime||'07:00').split(':').map(Number);
       const morningFire=new Date(slot);morningFire.setHours(mh,mm,0,0);
       const ctx=notifCtx(name);
-      if(r.morningReminder!==false)
+      // BUG3c: same rule as tasks — a routine slot at/before (morning time + 60 min) would get a morning reminder AT or
+      // AFTER the slot itself. Skip it for a same-day early slot; keep it for later-today / tomorrow slots.
+      const skipRMorning=isToday && (+slot <= +morningFire + 60*60000);
+      if(r.morningReminder!==false && !skipRMorning)
         queue('rmorning_'+r.id+'_'+ds,'🗓️ תזכורת: '+name,`${isToday?'היום':isTomorrow?'מחר':ds} בשעה ${slotFmt} — ${ctx.morning}`,morningFire);
       const routineReminderMins=r.reminder!=null?r.reminder:s.routines.reminderMins;
       if(routineReminderMins>0){
@@ -5564,7 +5570,7 @@ window.pushPostRetry=pushPostRetry;
 const NF_LABEL={evening_before:'מחר אימון',workout_morning:'אימון היום',half_hour:'תזכורת חימום',time_to_go:'הגיע הזמן',
   card_open:'האימון נפתח',coach_line:'הסט הבא',rest_end:'הסט הבא מוכן',pr:'שיא חדש',long_pause:'הפסקה ארוכה',
   rescue:'הוחמץ',weekly_summary:'סיכום שבועי',morning_after:'סיכום אתמול',summary_now:'סיכום האימון',
-  r_at_time:'זה הזמן',r_before_time:'עוד מעט',r_morning_summary:'סיכום הבוקר',r_miss:'פספסת',r_evening_before:'מחר',
+  r_at_time:'זה הזמן',r_before_time:'עוד מעט',r_morning_summary:'תזכורת בוקר',r_miss:'פספסת',r_evening_before:'מחר',
   r_now_card:'עכשיו',r_one_today:'המשימה של היום',r_day_summary:'סיכום היום',r_after:'איך הלך?',bill:'חשבון לתשלום'};
 function nfS8Label(moment){ return NF_LABEL[moment] || 'עדכון'; }   // C2 safe fallback -> "המאמן · עדכון" / "אלפרד · עדכון", never a raw key
 function nfItemName(p){ try{ if(p.type==='task'){const t=(tasks||[]).find(x=>String(x.id)===String(p.id));return t?(t.text||''):'';} const r=(routines||[]).find(x=>String(x.id)===String(String(p.id).split('__')[0]));return r?(r.name||r.text||''):''; }catch(_){return '';} }
@@ -5581,6 +5587,7 @@ function nfFact(n){   // ONE emoji-free data fact for the S8 body, from the live
   const hm=ms=>{try{return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});}catch(_){return '';}};
   try{ const p=n.payload||{};
     if(n.moment==='r_after'){const nm=nfItemName(p);return strip((nm||'משימה')+', בוצע?');}   // post-event check-in wording
+    if(n.moment==='r_morning_summary'){const nm=nfItemName(p),ms=nfEventMs(p);return strip((nm||'משימה')+(ms?' היום ב-'+hm(ms):''));}   // BUG3b: morning reminder says what it is — one data point (the item + its time today)
     if(p.type==='task'||p.type==='routine'){const nm=nfItemName(p),ms=nfEventMs(p);return strip(nm+(ms?', '+hm(ms):''));}
     if(p.type==='workout'){const nm=nfItemName(p),ms=nfEventMs(p);return strip(nm+(ms?', '+hm(ms):''));}
     if(p.type==='bill'){const b=(bills||[]).find(x=>String(x.id)===String(p.id));if(b)return strip((b.name||'')+(b.amount?' — ₪'+b.amount:''));}
