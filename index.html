@@ -2251,11 +2251,21 @@ function updateUserChip(){
     else avatarEl.textContent=(gAuth.name||'?')[0].toUpperCase();
   }
 }
+// will-change ONLY while animating: set on open/close, cleared on the panel's transitionend (fallback timeout for
+// reduced-motion / no-transition). Scrim + panel toggle in the SAME frame (one synchronous call) -> no dim-only state.
+function _sideMenuAnimating(){
+  var ov=document.getElementById('sideOverlay'),m=document.getElementById('sideMenu'); if(!ov||!m)return;
+  m.style.willChange='transform'; ov.style.willChange='opacity';
+  var clear=function(e){ if(e&&e.target!==m)return; m.style.willChange=''; ov.style.willChange=''; };
+  m.addEventListener('transitionend',clear,{once:true}); setTimeout(clear,400);
+}
 function openSideMenu(){
+  _sideMenuAnimating();
   document.getElementById('sideOverlay').classList.add('on');
   document.getElementById('sideMenu').classList.add('on');
 }
 function closeSideMenu(){
+  _sideMenuAnimating();
   document.getElementById('sideOverlay').classList.remove('on');
   document.getElementById('sideMenu').classList.remove('on');
 }
