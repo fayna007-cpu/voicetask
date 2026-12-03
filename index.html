@@ -2093,6 +2093,12 @@ if('serviceWorker' in navigator){
 // Stage 5 — escalation, quiet hours, concentrated 5+, blocking modal wiring
 // ═══════════════════════════════════════════════════════════════════
 
+// userSet = the user chose this exact time (task/routine AT-TIME or BEFORE-REMINDER). Mirrors nfEnrich's rule
+// (nfEnrich sets n.userSet=true in the same else-branch). A userSet event fires at the exact time on BOTH legs —
+// in-app AND push — even inside quiet hours and regardless of the daily cap. Quiet hours + the cap govern
+// Alfred-initiated notifications only (follow-ups, morning summaries, nudges, bills, workout journey, achievements).
+function nfIsUserSet(payload){const p=payload||{};return (p.type==='task'||p.type==='routine')&&!/followup|overdue|morn/.test(p.stage||'');}
+
 // Quiet hours are fixed 22:00–08:00 local time. CRM bypasses the rule
 // (per spec — urgent items go through regardless).
 function notifV2ShiftForQuietHours(fireAt,type){
@@ -2719,12 +2725,15 @@ function buildSmartPushBatch(windowMs){
       }
     }
     for(const a of additions)batch.push(a);
-    // Apply quiet-hours shift AFTER escalation is added so t+2h/EOD entries also get shifted.
+    // Split the two legs. e.fireAt stays the NATURAL time — the in-app scheduler (schedulerTick) surfaces the banner
+    // at the exact time while the app is open, for every event. e.pushAt is the LOCK-SCREEN push time: natural for
+    // userSet (the user picked it) and for CRM, shifted out of quiet hours only for Alfred-initiated events. The push
+    // leg (scheduleToPushServer) sends e.pushAt as fireAt; the worker also enforces quiet+cap, but userSet is exempt there.
     for(const e of batch){
       const type=e.payload&&e.payload.type;
-      if(type==='crm')continue;
-      const shifted=notifV2ShiftForQuietHours(new Date(e.fireAt),type);
-      if(shifted.getTime()!==new Date(e.fireAt).getTime())e.fireAt=shifted.toISOString();
+      e.userSet=nfIsUserSet(e.payload);
+      if(type==='crm'||e.userSet){e.pushAt=e.fireAt;continue;}
+      e.pushAt=notifV2ShiftForQuietHours(new Date(e.fireAt),type).toISOString();
     }
   }
   // Workout journey (Session 1): WkBrief supplies the fire times + copy, already quiet-hours-filtered and capped 3/day.
@@ -2893,22 +2902,33 @@ function toggleNotifJourney(key){
   const panel=document.getElementById('nj-'+key);if(!panel)return;
   const isOn=panel.classList.toggle('on');
   if(!isOn){return;}
+  // Read the SAME real event list the scheduler builds, then enrich each (S8 title/body + userSet + pushAt + level +
+  // moment), so the panel can never diverge from what is actually scheduled. Filter by the ENRICHED payload (type+id):
+  // this includes the AT-TIME event (tat_, which has no 'task_' substring and the old id filter missed).
   const batch=buildSmartPushBatch(7*24*3600000);
-  // match by task id prefix or routine id+date
+  batch.forEach(n=>{try{if(window.nfEnrich)nfEnrich(n);}catch(_){}});
+  const isTask=key.startsWith('t');
+  const id0=key.slice(1);
+  const rid=isTask?id0:id0.split('_',1)[0];
   const items=batch.filter(n=>{
-    if(key.startsWith('t')){const tid=key.slice(1);return n.id.includes('task_'+tid)||n.id.includes('tmorning_'+tid);}
-    const rkey=key.slice(1);// routineId_dateStr
-    const[rid,ds]=rkey.split('_',2);
-    return n.id.includes('rmorning_'+rid)||n.id.includes('rslot_'+rid);
-  }).sort((a,b)=>new Date(a.fireAt)-new Date(b.fireAt));
+    const p=n.payload;if(!p)return false;
+    if(isTask)return p.type==='task'&&String(p.id)===String(id0);
+    return p.type==='routine'&&String(p.id).split('__')[0]===String(rid);
+  }).sort((a,b)=>new Date(a.pushAt||a.fireAt)-new Date(b.pushAt||b.fireAt));
   if(!items.length){panel.innerHTML='<div class="nj-item"><div class="nj-text" style="color:var(--muted)">אין התראות מתוכננות</div></div>';return;}
+  const dayNames=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
+  const now=new Date();
   panel.innerHTML=items.map(n=>{
-    const fire=new Date(n.fireAt);
-    const dayNames=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
-    const t=fire.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
-    const now=new Date();const isToday=fire.toDateString()===now.toDateString();
-    const dayLbl=(isToday?'היום ':dayNames[fire.getDay()]+' ')+t;
-    return`<div class="nj-item"><div class="nj-time">${dayLbl}</div><div class="nj-text"><strong>${n.title}</strong><br>${n.body}</div></div>`;
+    const shifted=!!(n.pushAt&&n.pushAt!==n.fireAt);     // Alfred event deferred out of quiet hours (userSet never shifts)
+    const show=new Date(shifted?n.pushAt:n.fireAt);      // lock-screen fire time: exact for userSet, the shifted 08:00 for a deferred Alfred event
+    const t=show.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
+    const isToday=show.toDateString()===now.toDateString();
+    const dayLbl=(isToday?'היום ':dayNames[show.getDay()]+' ')+t;
+    const chan=n.inAppOnly?'אפליקציה':'נעילה + אפליקציה';
+    const tags=['L'+(n.level||1),chan,n.userSet?'נקבע על־ידך':'אלפרד'];
+    if(shifted)tags.push('נדחתה ל-'+t+' (שעות שקט)');
+    const chip=`<div class="nj-tags" style="font-size:11px;color:var(--muted);margin-top:3px">${tags.map(x=>'· '+x).join(' ')}</div>`;
+    return`<div class="nj-item"><div class="nj-time">${dayLbl}</div><div class="nj-text"><strong>${n.title||''}</strong><br>${n.body||''}${chip}</div></div>`;
   }).join('');
 }
 async function sendPushJourneyItem(id,title,body){
@@ -5617,6 +5637,7 @@ async function scheduleToPushServer(notifications){
   const userId=gAuth?.email||'anon';
   try{(notifications||[]).forEach(nfEnrich);}catch(_){}
   try{notifications=(notifications||[]).filter(n=>!n.inAppOnly);}catch(_){}   // Item 4: inAppOnly events (card-unlock near warmup) never go to the worker — in-app + center only
+  try{notifications=(notifications||[]).map(n=>(n.pushAt&&n.pushAt!==n.fireAt)?Object.assign({},n,{fireAt:n.pushAt}):n);}catch(_){}   // push leg uses the quiet-hours-shifted time (Alfred only); in-app keeps the natural fireAt. userSet/crm: pushAt===fireAt (no shift)
   try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
   catch(e){console.warn('scheduleToPushServer:',e);}
 }
