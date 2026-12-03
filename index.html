@@ -2226,7 +2226,7 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{nfReconcileCompletions();}catch(_){}},700);setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
   setTimeout(()=>{try{nfMissedScan();}catch(_){}},6500);}   // fix4: scan missed on open (never-deleted instances get the decision sheet)
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
@@ -3088,6 +3088,31 @@ function nfComplete(type,rawId){
   }catch(e){console.warn('[nf:complete]',e);return false;}
 }
 window.nfComplete=nfComplete;
+// v70 (symptom A): on load, backfill completedDates from completed SESSIONS whose planned-instance link failed. Last 14
+// days, idempotent (only adds a missing date), non-destructive (never touches session data). For each reconciled
+// occurrence: resolve stale missed center/ledger rows, and (via reschedule) cancel its scheduled missed push. Logged to
+// the console and window.__nfReconcileLog (diagnostic screen).
+function nfReconcileCompletions(){
+  try{
+    var now=Date.now(), from=now-14*86400000, log=[], touched=false;
+    (routines||[]).forEach(function(r){ if(!r)return;
+      (listRoutineInstances(r)||[]).forEach(function(i){
+        var dt=i.dt; if(!dt||i.skipped)return; var ms=+new Date(dt); if(isNaN(ms)||ms<from||ms>now)return;
+        if(!i.completed && (r.completedDates||[]).indexOf(dt)===-1 && nfSessionDone(r.id,dt)){
+          if(!r.completedDates)r.completedDates=[]; r.completedDates.push(dt); touched=true;
+          var kind=r.kind==='workout'?'workout':'routine';
+          log.push(kind+' '+r.id+'@'+String(dt).slice(0,16)+' → done (matched a completed session)');
+          try{nfResolveOccurrence(kind,r.id,dt);}catch(_){}
+        }
+      });
+    });
+    if(touched){ saveRoutines(); try{render();}catch(_){} try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){} }   // re-render clears the open/missed Home card; reschedule cancels scheduled missed pushes
+    (log.length?log:['אין התאמות']).forEach(function(m){console.log('[nf:reconcile] '+m);});
+    window.__nfReconcileLog=(window.__nfReconcileLog||[]).concat(log);
+    return log;
+  }catch(e){console.warn('[nf:reconcile]',e);return [];}
+}
+window.nfReconcileCompletions=nfReconcileCompletions;
 function nfMissedScan(){
   if(!(window.Notify&&Notify.enabled())||document.hidden)return;
   if(!nfMomentEnabled('missed'))return;
