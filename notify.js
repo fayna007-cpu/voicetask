@@ -513,14 +513,11 @@
       try { if (root.nfEnrich) nfEnrich(n); } catch (_) { }
       var ev = batchToEvent(n); if (!ev) return;
       _sched[oid] = 1;
-      // INVARIANT 3: cancel the worker push ONLY AFTER the in-app banner for THIS occurrence+stage was actually shown.
-      // If the app is backgrounded/closed before the fire time, we neither surface nor cancel -> the push still delivers
-      // at T0 (opened at T-90s then backgrounded at T-30s must NOT lose the push). A later foreground tick dedups via ledger.
+      try { cancelPush(n.id); } catch (_) { }   // Item 3: cancel the worker push NOW (before it fires) so the lock screen stays quiet while the app is open; a cancelled push never counts toward the budget
       setTimeout(function () {
-        if (document.visibilityState !== 'visible') { delete _sched[oid]; return; }   // backgrounded before fire: leave the push intact
         ledger.get(oid).then(function (prev) {
           if (prev && (prev.state === 'shown' || prev.state === 'opened')) return;   // a push already delivered THIS occurrence
-          notify(ev).then(function (shown) { if (shown) { try { cancelPush(n.id); } catch (_) { } } });   // banner shown -> now safe to cancel the lock duplicate
+          notify(ev);
         });
       }, Math.max(0, fire - now));
     });

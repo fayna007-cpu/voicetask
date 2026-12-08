@@ -2801,6 +2801,19 @@ function buildSmartPushBatch(windowMs){
       });
     });
   }catch(e){try{window.__nfErr={where:'inline-journey',msg:e&&e.message,at:Date.now()};}catch(_){}}
+  // C1 GUARANTEE: a planned workout ALWAYS emits at least its AT-TIME stage, with NO dependence on program resolution.
+  // WorkoutHome.notifs needs a resolved program and the inline path above excludes kind:'workout'+programId — so a
+  // workout routine whose program is unresolved or resolves late produced 0 events and was never uploaded. queue() dedups
+  // by id, so when a lead-up/at-time was already produced this is a no-op; otherwise it supplies the at-time push from the
+  // instance start + routine name alone (title + time are enough). Lead-up stages still come from the resolvable paths.
+  try{
+    routines.filter(r=>r.enabled&&isWorkoutRoutine(r)).forEach(r=>{ const rid=r.id;
+      (liveRoutineInstances(r)||[]).forEach(i=>{ const dt=i.dt;
+        if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // same completion guard as the journey (no at-time for a done instance)
+        queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(dt),{payload:{type:'workout',id:rid+'__'+dt,stage:'timetogo'}});
+      });
+    });
+  }catch(e){try{window.__nfErr={where:'wk-attime-guarantee',msg:e&&e.message,at:Date.now()};}catch(_){}}
   return batch;
 }
 // PRIORITY 1 / fix1: a routine is a "workout" for the journey if kind==='workout' OR its name reads like a workout.
@@ -2869,8 +2882,8 @@ async function fetchCalendarNotifs(){
 async function cleanupPushServer(validIds){
   if(PUSH_SERVER.includes('REPLACE'))return;
   const userId=gAuth?.email||'anon';
-  try{const r=await pushFetch('/cleanup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,validIds})});window.__wkCleanupFailed=!r.ok;}
-  catch(e){console.warn('cleanupPushServer:',e);window.__wkCleanupFailed=true;}// N4: record failure so 'מצב התראות' can surface it (not silent)
+  try{const r=await pushFetch('/cleanup',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,body:JSON.stringify({userId,validIds})});window.__wkCleanupFailed=!r.ok;}   // C2: keepalive survives suspension
+  catch(e){window.__wkCleanupFailed=true;}// N4: record failure so 'מצב התראות' can surface it (not silent)
 }
 // ── Upload reliability (INVARIANT 2) ──────────────────────────────────────────────
 // Serialized (one POST in flight, latest batch wins), retried with backoff, failure persisted to a queue that is
@@ -2881,26 +2894,42 @@ function nfGetUploadStatus(){try{return JSON.parse(localStorage.getItem(NF_STATU
 function nfSavePendingUpload(b){try{localStorage.setItem(NF_PENDING_KEY,JSON.stringify(b||[]));}catch(_){}}
 function nfGetPendingUpload(){try{return JSON.parse(localStorage.getItem(NF_PENDING_KEY)||'null');}catch(_){return null;}}
 function nfClearPendingUpload(){try{localStorage.removeItem(NF_PENDING_KEY);}catch(_){}}
-let _nfUploadInFlight=null,_nfUploadNext=null;
-async function nfUploadSerialized(batch){
-  _nfUploadNext=batch;                                            // latest wins — coalesce bursts into one in-flight chain
+// C6: upload journal — last 20 entries, kept 7 days. The forensic record for any future failure.
+const NF_JOURNAL_KEY='vt_push_journal';
+function nfJournalAdd(e){try{let j=[];try{j=JSON.parse(localStorage.getItem(NF_JOURNAL_KEY)||'[]')||[];}catch(_){j=[];}const wk=Date.now()-7*86400000;j=j.filter(x=>x&&x.at>wk);j.unshift(Object.assign({at:Date.now()},e));localStorage.setItem(NF_JOURNAL_KEY,JSON.stringify(j.slice(0,20)));}catch(_){}}
+function nfJournalGet(){try{return(JSON.parse(localStorage.getItem(NF_JOURNAL_KEY)||'[]')||[]).filter(x=>x&&x.at>Date.now()-7*86400000);}catch(_){return [];}}
+function _nfTimedItems(batch){try{return(batch||[]).filter(n=>n&&n.id&&/^(tat_|task_|wk_)/.test(n.id)).map(n=>({id:n.id,t:n.fireAt}));}catch(_){return [];}}
+window.nfJournalGet=nfJournalGet;
+let _nfUploadInFlight=null,_nfUploadNext=null,_nfUploadTrig='schedule';
+async function nfUploadSerialized(batch,trigger){
+  _nfUploadNext=batch;_nfUploadTrig=trigger||'schedule';         // latest wins — coalesce bursts into one in-flight chain
   if(_nfUploadInFlight)return _nfUploadInFlight;
-  _nfUploadInFlight=(async()=>{let ok=false;try{while(_nfUploadNext){const b=_nfUploadNext;_nfUploadNext=null;ok=await nfUploadWithRetry(b);}}finally{_nfUploadInFlight=null;}return ok;})();
+  _nfUploadInFlight=(async()=>{let ok=false;try{while(_nfUploadNext){const b=_nfUploadNext,tr=_nfUploadTrig;_nfUploadNext=null;ok=await nfUploadWithRetry(b,tr);}}finally{_nfUploadInFlight=null;}return ok;})();
   return _nfUploadInFlight;
 }
-async function nfUploadWithRetry(batch){
-  let delay=500;
+async function nfUploadWithRetry(batch,trigger){
+  let delay=500,tries=0;
   for(let i=0;i<3;i++){
+    tries++;
     const ok=await scheduleToPushServer(batch);
-    if(ok){nfClearPendingUpload();nfSetUploadStatus({ok:true,at:Date.now(),count:(batch||[]).length});return true;}
+    if(ok){nfClearPendingUpload();nfSetUploadStatus({ok:true,at:Date.now(),count:(batch||[]).length});nfJournalAdd({trigger:trigger||'schedule',count:(batch||[]).length,timed:_nfTimedItems(batch),result:tries>1?'retried-ok':'ok'});return true;}
     if(i<2){await new Promise(r=>setTimeout(r,delay));delay*=2;}
   }
-  nfSavePendingUpload(batch);nfSetUploadStatus({ok:false,at:Date.now(),count:(batch||[]).length});return false;   // visible failure, queued for retry
+  nfSavePendingUpload(batch);nfSetUploadStatus({ok:false,at:Date.now(),count:(batch||[]).length});nfJournalAdd({trigger:trigger||'schedule',count:(batch||[]).length,timed:_nfTimedItems(batch),result:'failed'});return false;   // visible failure, queued for retry
 }
 async function nfFlushPendingUpload(){try{const b=nfGetPendingUpload();if(b&&b.length)await nfUploadSerialized(b);}catch(_){}}
-window.nfFlushPendingUpload=nfFlushPendingUpload;window.nfGetUploadStatus=nfGetUploadStatus;
+// C5 re-schedule + C2 survival: when the app goes to background / unloads, re-upload the current batch with keepalive.
+// This RESTORES any push schedulerTick proactively cancelled while visible whose T0 has NOT passed (buildSmartPushBatch
+// drops delay<=0, so events already fired are not re-scheduled -> no repeat), and flushes the pending queue. keepalive
+// lets the POST complete even as the page is suspended.
+function nfUploadOnHidden(){
+  try{ if(('Notification'in window)&&Notification.permission==='granted'){ let b=[];try{b=buildSmartPushBatch()||[];}catch(_){b=[];} if(b.length)nfUploadSerialized(b,'hidden'); } }catch(_){}
+  try{nfFlushPendingUpload();}catch(_){}
+}
+window.nfFlushPendingUpload=nfFlushPendingUpload;window.nfGetUploadStatus=nfGetUploadStatus;window.nfUploadOnHidden=nfUploadOnHidden;
+try{ document.addEventListener('visibilitychange',()=>{if(document.hidden)nfUploadOnHidden();}); window.addEventListener('pagehide',nfUploadOnHidden); }catch(_){}
 
-async function scheduleSmartPushNotifs(){
+async function scheduleSmartPushNotifs(trigger){
   if(!('Notification'in window)||Notification.permission!=='granted')return;
   // INVARIANT 1: the stale sweep (cleanup) runs ONLY when the build is trustworthy. A thrown build, a source that did
   // not load, or a degenerate workout-journey emit (workout instances due in-window but 0 wk_ produced) must NOT trigger
@@ -2916,9 +2945,9 @@ async function scheduleSmartPushNotifs(){
   }catch(_){}
   let cal=[];try{cal=await fetchCalendarNotifs();_calCache=cal;}catch(_){cal=_calCache||[];}
   const all=[...appBatch,...cal];
-  if(all.length)await nfUploadSerialized(all);
-  if(buildOk&&sourcesOk&&journeyOk){cleanupPushServer([...all.map(n=>n.id),...(window.__nfProtectIds||[])]);}   // safe stale sweep only; never sweep an in-flight self-test push
-  else{try{window.__nfCleanupSkipped={buildOk,sourcesOk,journeyOk,at:Date.now()};}catch(_){}}
+  if(all.length)await nfUploadSerialized(all,trigger||'schedule');
+  if(buildOk&&sourcesOk&&journeyOk){const kept=[...all.map(n=>n.id),...(window.__nfProtectIds||[])];cleanupPushServer(kept);try{nfJournalAdd({trigger:'cleanup-sweep',result:'ok',keptCount:kept.length,keptTimed:_nfTimedItems(all).map(x=>x.id)});}catch(_){}}   // safe stale sweep only; never sweep an in-flight self-test push
+  else{try{window.__nfCleanupSkipped={buildOk,sourcesOk,journeyOk,at:Date.now()};nfJournalAdd({trigger:'cleanup-skipped',result:'skipped',reason:{buildOk,sourcesOk,journeyOk}});}catch(_){}}
 }
 let pjWeekOffset=0,pjSelectedDay=null;
 async function renderPushJourney(){
@@ -3381,10 +3410,15 @@ async function nfOpenStatus(){try{
   body.innerHTML=
     '<div class="nfs-card"><div class="nfs-k">הרשאה · מנוי</div><div class="nfs-v">'+esc(perm==='granted'?'הרשאה פעילה':'הרשאה: '+perm)+' · '+esc(sub)+'</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">העלאה אחרונה</div><div class="nfs-v '+(st?(st.ok?'nfs-ok':'nfs-bad'):'')+'">'+(st?((st.ok?'✓ הצליחה ':'✕ נכשלה ')+_nfHHMM(st.at)+' · '+(st.count||0)+' פריטים'):'טרם בוצעה העלאה')+'</div></div>'
-    +'<div class="nfs-card"><div class="nfs-k">5 ההתראות הבאות</div>'+(next.length?next.map(n=>'<div class="nfs-row"><span>'+esc((window.Notify?Notify.strip(n.title||''):(n.title||'')).slice(0,32))+'</span><span>'+_nfHHMM(+new Date(n.fireAt))+'</span></div>').join(''):'<div class="nfs-v">אין התראות מתוזמנות</div>')+'</div>'
-    +'<div class="nfs-card"><button type="button" class="nfs-btn" id="nfsTestBtn">שלח בדיקה עוד דקה</button><div class="nfs-result" id="nfsResult" aria-live="polite"></div></div>';
+    +'<div class="nfs-card"><div class="nfs-k">מתוכנן באפליקציה (לא אומת בשרת)</div>'+(next.length?next.map(n=>'<div class="nfs-row"><span>'+esc((window.Notify?Notify.strip(n.title||''):(n.title||'')).slice(0,32))+'</span><span>'+_nfHHMM(+new Date(n.fireAt))+'</span></div>').join(''):'<div class="nfs-v">אין התראות מתוזמנות</div>')+'</div>'
+    +'<div class="nfs-card"><button type="button" class="nfs-btn" id="nfsTestBtn">שלח בדיקה עוד דקה</button><div class="nfs-result" id="nfsResult" aria-live="polite"></div></div>'
+    +'<div class="nfs-card"><div class="nfs-k">יומן העלאות (7 ימים אחרונים)</div><div id="nfsJournal"></div></div>';
   const btn=body.querySelector('#nfsTestBtn'),res=body.querySelector('#nfsResult');
   if(btn)btn.onclick=()=>{btn.disabled=true;nfSelfTest(res).finally(()=>{try{btn.disabled=false;}catch(_){}});};
+  // C6 journal: trigger, item count, timed task/workout ids+times, result, cleanup kept-set
+  try{const jEl=body.querySelector('#nfsJournal');const J=(typeof nfJournalGet==='function')?nfJournalGet():[];
+    jEl.innerHTML=J.length?J.slice(0,20).map(e=>{const tm=_nfHHMM(e.at);const timed=(e.timed||[]).map(x=>esc(x.id)+'@'+_nfHHMM(+new Date(x.t))).join(', ');const extra=e.result==='skipped'?('דולג '+JSON.stringify(e.reason||{})):e.trigger==='cleanup-sweep'?('ניקוי · שמר '+(e.keptCount||0)):((e.count||0)+' פריטים'+(timed?' · '+timed:''));return '<div class="nfs-row"><span>'+esc(e.trigger||'')+(e.result?' ['+esc(e.result)+']':'')+'</span><span>'+tm+'</span></div>'+(extra?'<div style="font-size:11px;color:rgba(235,235,245,.5);margin:-2px 0 4px">'+esc(extra)+'</div>':'');}).join(''):'<div class="nfs-v">אין רשומות עדיין</div>';
+  }catch(_){}
 }catch(e){try{toast('מצב התראות: '+(e&&e.message));}catch(_){}}}
 // real-path self-test: a +60s push through build->upload->worker->SW. Marked test (tag vt_demo_*): never persists, never counts.
 async function nfSelfTest(resultEl){
@@ -5933,14 +5967,25 @@ function nfEnrich(n){
 }
 // returns true ONLY if the worker accepted the batch (HTTP ok). The serialized/retry layer (nfUploadSerialized)
 // uses this to retry + persist on failure; direct callers may ignore the return. No bare console.warn swallow.
+// C2: keepalive:true so the POST survives the page being suspended/unloaded right after a create; bodies are split
+// under 60KB (the keepalive limit is ~64KB) and sent as several keepalive POSTs.
 async function scheduleToPushServer(notifications){
   if(PUSH_SERVER.includes('REPLACE'))return false;
   const userId=gAuth?.email||'anon';
   try{(notifications||[]).forEach(nfEnrich);}catch(_){}
   try{notifications=(notifications||[]).filter(n=>!n.inAppOnly);}catch(_){}   // Item 4: inAppOnly events (card-unlock near warmup) never go to the worker — in-app + center only
   try{notifications=(notifications||[]).map(n=>(n.pushAt&&n.pushAt!==n.fireAt)?Object.assign({},n,{fireAt:n.pushAt}):n);}catch(_){}   // push leg uses the quiet-hours-shifted time (Alfred only); in-app keeps the natural fireAt. userSet/crm: pushAt===fireAt (no shift)
-  try{await ensureSubscribed();const r=await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});return !!(r&&r.ok);}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
-  catch(e){return false;}
+  notifications=notifications||[];
+  // split into <60KB chunks (keepalive body limit); each chunk is its own keepalive POST
+  const chunks=[];let cur=[],curLen=JSON.stringify({userId,notifications:[]}).length;
+  for(const n of notifications){const nl=JSON.stringify(n).length+1;if(cur.length&&curLen+nl>60000){chunks.push(cur);cur=[];curLen=JSON.stringify({userId,notifications:[]}).length;}cur.push(n);curLen+=nl;}
+  if(cur.length||!chunks.length)chunks.push(cur);
+  try{
+    await ensureSubscribed();
+    let allOk=true;
+    for(const part of chunks){const r=await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,body:JSON.stringify({userId,notifications:part})});if(!(r&&r.ok))allOk=false;}
+    return allOk;
+  }catch(e){return false;}
 }
 function scheduleNotifications(){
   if(window.Notify&&Notify.enabled())return;   // V53: the envelope + push pipeline deliver task/routine reminders once; old local notifs stand down (kill switch restores them)
@@ -6187,8 +6232,8 @@ function scheduleCustomNotifs(){
     const delay=next-now;
     if(delay>0&&delay<8*86400000){
       scheduledNotifIds.add(key);
-      // schedule via push server (works when app closed)
-      scheduleToPushServer([{id:'custom_'+n.id,title:'🔔 '+n.text,body:`${n.time||''}`,fireAt:next.toISOString()}]);
+      // C3: custom (user-set) reminders go through the serialize/retry/persist/visible layer, like task/routine pushes
+      nfUploadSerialized([{id:'custom_'+n.id,title:'🔔 '+n.text,body:`${n.time||''}`,fireAt:next.toISOString()}],'custom');
       setTimeout(()=>{
         showPushNotification({text:n.text,datetime:next.toISOString(),duration:0,notes:'',id:'custom_'+n.id});
         scheduledNotifIds.delete(key);scheduleCustomNotifs();
