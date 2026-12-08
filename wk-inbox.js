@@ -88,7 +88,7 @@
     function card(it) {
       var missed = /פספסת|באיחור/.test(it.title || '') || /היה ב-/.test(it.body || '');   // S7: missed items get a 3px warn side marker
       return '<div class="wk-nc-card' + (it.read ? '' : ' unread') + (missed ? ' wk-nc-missed' : '') + '" data-id="' + esc(it.id) + '" data-link="' + esc(it.deepLink || '') + '">'
-        + '<div class="wk-nc-head">' + catLabel(it.category) + '<span class="wk-nc-time">' + (it.read ? '' : '<span class="wk-nc-dot" aria-label="חדש"></span>') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'
+        + '<div class="wk-nc-head">' + catLabel(it.category) + (function(){ try{ var c=(self.nfCenterChip)?self.nfCenterChip(it):''; return c?'<span class="wk-nc-chip-outcome">'+esc(c)+'</span>':''; }catch(_){return '';} })() + '<span class="wk-nc-time">' + (it.read ? '' : '<span class="wk-nc-dot" aria-label="חדש"></span>') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'   // R24: outcome chip from the journey record
         + '<div class="wk-nc-title">' + esc(it.title) + '</div>'
         + (it.body ? '<div class="wk-nc-body">' + esc(it.body) + '</div>' : '')
         + '<div class="wk-nc-status" data-sid="' + esc(it.eventId || it.id) + '"></div>'

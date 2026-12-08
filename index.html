@@ -1968,6 +1968,8 @@ function _v2RouteAction(action,type,id){
     mppSpawnFromPayload({type,id});
     return true;
   }
+  // R12: a TASK push/banner/center tap opens the confirm card for that exact occurrence; a missing/done task -> Home, no side effects.
+  if(action==='open'&&type==='task'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('task',id); }catch(_){} return true; }
   // Workout (Session 1): any tap/action lands on the READY screen preloaded (never auto-starts a session).
   // "warm" focuses the warm-up; "mute" silences the rest of today. id = <routineId>__<dateStr>.
   if(type==='workout'){
@@ -3041,7 +3043,12 @@ function toggleNotifJourney(key){
   if(!items.length){panel.innerHTML='<div class="nj-item"><div class="nj-text" style="color:var(--muted)">אין התראות מתוכננות</div></div>';return;}
   const dayNames=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
   const now=new Date();
-  panel.innerHTML=items.map(n=>{
+  // R23: the "מסע" section — one line per ANSWERED stage (§4b), above the scheduled push timeline.
+  let jHtml='';
+  try{ const jLines=(typeof nfJourneyLines==='function')?nfJourneyLines(isTask?'task':'workout',id0):[];
+    if(jLines.length)jHtml='<div class="nj-journey">'+jLines.map(l=>'<div class="nj-item"><div class="nj-text">'+String(l)+'</div></div>').join('')+'</div>';
+  }catch(_){}
+  panel.innerHTML=jHtml+items.map(n=>{
     const shifted=!!(n.pushAt&&n.pushAt!==n.fireAt);     // Alfred event deferred out of quiet hours (userSet never shifts)
     const show=new Date(shifted?n.pushAt:n.fireAt);      // lock-screen fire time: exact for userSet, the shifted 08:00 for a deferred Alfred event
     const t=show.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
@@ -3232,6 +3239,17 @@ function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); retur
 function nfJourneyReAskMs(type,id){ var a=nfJourneyLatestAnswer(type,id); return (a&&a.answer==='remind')?((a.answeredAt||a.at)+NF_CFG.reAskMin*60000):null; }   // condition 3: when the last answer was "בעוד 10 דק'", the T0 moves to +10 and the standing repeat is suppressed
 window.nfJourneyReAskMs=nfJourneyReAskMs;
 window.nfJourneyGet=nfJourneyGet;window.nfJourneyResolved=nfJourneyResolved;window.nfJourneyRecordShown=nfJourneyRecordShown;
+// R24: the notification-center outcome chip for a center item — "ענית: {button label}" or "ממתין לאישור".
+function nfCenterChip(it){ try{
+  var id=String((it&&it.id)||'').split('@')[0], type=null, occ=null;
+  if(/^task_/.test(id)){ type='task'; occ=id.split('_')[1]; }
+  else if(/^(routine|workout)_/.test(id)){ type='workout'; var pr=id.split('_'); occ=pr[1]+'__'+(pr.slice(2).join('_')||''); }
+  if(!type)return '';
+  var a=nfJourneyLatestAnswer(type,occ); if(!a)return 'ממתין לאישור';
+  var L=(type==='workout')?{start:'להתחיל עכשיו',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן'}:{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע'};
+  return 'ענית: '+(L[a.answer]||a.answer);
+}catch(_){return '';} }
+window.nfCenterChip=nfCenterChip;
 function _nfHHfromMs(ms){ try{ return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}); }catch(_){ return ''; } }
 // §4b: journey-record lines for the card "מסע" section — EXACT spec texts. {hh}=answer time, {dt}=new date/time.
 function nfJourneyLines(type,id){
@@ -3276,6 +3294,22 @@ function nfJourneyAnswer(type,id,answer,opts){
   }catch(e){ console.warn('[nf:answer]',e); return false; }
 }
 window.nfJourneyAnswer=nfJourneyAnswer;
+// R12: open the confirm card (sheet) for an occurrence from a deep link. Missing/done -> false (caller falls back to Home).
+function nfOpenConfirmCard(type,id,stage){
+  try{
+    if(!(window.Notify&&Notify.sheet&&window.nfJourneyAnswer))return false;
+    var nm='';
+    if(type==='task'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(!t||t.completed||t.notDone)return false; nm=t.text||''; }
+    var A=window.nfJourneyAnswer, mk=function(l,a,pri){return {label:l,primary:!!pri,deep:false,action:function(){A(type,id,a,{stage:stage||'t0',surface:'card'});}};};
+    var actions=(type==='workout')
+      ?[mk('להתחיל עכשיו','start',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא אתאמן','notdone')]
+      :[mk('בוצע','done',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא בוצע','notdone')];
+    Notify.sheet({type:type,ask:true,decision:true,entity:{id:id},stage:stage||'primary',family:(type==='workout')?'gold':'lav',
+      title:(type==='workout')?(nm+' · זמן להתחיל'):(nm+' · עכשיו'), body:(type==='workout')?'לחץ כדי להתחיל את האימון':'האם בוצע?', actions:actions});
+    return true;
+  }catch(_){return false;}
+}
+window.nfOpenConfirmCard=nfOpenConfirmCard;
 // v70 (symptom A): on load, backfill completedDates from completed SESSIONS whose planned-instance link failed. Last 14
 // days, idempotent (only adds a missing date), non-destructive (never touches session data). For each reconciled
 // occurrence: resolve stale missed center/ledger rows, and (via reschedule) cancel its scheduled missed push. Logged to
@@ -4641,7 +4675,8 @@ function renderTaskCard(task){
   const extraBtn=detectIntent(task.text)==='call'?`<button class="act call-btn" onclick="phoneAction(${task.id})">${ICO.phone}<\/button>`:'';
   return `<div class="card${task.completed?' done':isOverdue?' overdue':''}${task.important?' important':''}" style="--cc:${cat.c}">
   ${task.important?'<button class="important-marker on" onclick="toggleTaskImportant('+task.id+')" title="הסר סימון חשוב">!</button>':'<button class="important-marker" onclick="toggleTaskImportant('+task.id+')" title="סמן כחשוב">!</button>'}
-  ${isOverdue?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
+  ${isOverdue&&!task.notDone?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
+  ${task.notDone?'<div class="overdue-label">סימנת לא בוצע<\/div>':''}
   <div class="card-row">
     <div class="card-main">
       <div class="task-txt">${esc(task.text)}</div>
