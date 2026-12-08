@@ -2560,9 +2560,10 @@ function buildSmartPushBatch(windowMs){
     queue('morning_'+ds,_ms.title,_ms.body,fire);
   });
   // Task reminders — per-task override OR global setting
-  const followupMins=s.tasks.followupMins||20;
+  const followupMins=(typeof NF_CFG!=='undefined'?NF_CFG.taskFollowupMin:30);   // R14/R21: task follow-up offset from the ONE config object (was s.tasks.followupMins)
   const followupEnabled=s.tasks.followupEnabled!==false;
-  tasks.filter(t=>!t.completed&&t.datetime).forEach(t=>{
+  // R8/R26: a task the user answered (done/notDone/moved) emits no further journey stages (done -> completed; notDone -> the only missed path).
+  tasks.filter(t=>!t.completed&&!t.notDone&&t.datetime&&!(typeof nfJourneyResolved==='function'&&nfJourneyResolved('task',t.id))).forEach(t=>{
     const mins=t.reminderMins!=null?t.reminderMins:s.tasks.reminderMins;
     if(mins>0){
       const taskTime=new Date(t.datetime);
@@ -2807,10 +2808,18 @@ function buildSmartPushBatch(windowMs){
   // by id, so when a lead-up/at-time was already produced this is a no-op; otherwise it supplies the at-time push from the
   // instance start + routine name alone (title + time are enough). Lead-up stages still come from the resolvable paths.
   try{
+    const _wkRepMin=(typeof NF_CFG!=='undefined'?NF_CFG.workoutRepeatMin:15);
     routines.filter(r=>r.enabled&&isWorkoutRoutine(r)).forEach(r=>{ const rid=r.id;
       (liveRoutineInstances(r)||[]).forEach(i=>{ const dt=i.dt;
         if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // same completion guard as the journey (no at-time for a done instance)
-        queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(dt),{payload:{type:'workout',id:rid+'__'+dt,stage:'timetogo'}});
+        const occ=rid+'__'+dt;
+        if(typeof nfJourneyResolved==='function'&&nfJourneyResolved('workout',occ))return;   // R8/R26: answered (start/notdone/move) -> no more stages
+        const startMs=+new Date(dt);
+        // C8: if a resolved-journey at-time for this routine+instant is already in the batch, do NOT add a parallel one
+        const hasAtTime=batch.some(n=>/^wk_timetogo_/.test(n.id)&&String((n.payload&&n.payload.id)||'').indexOf(rid+'__')===0&&Math.abs(+new Date(n.fireAt)-startMs)<60000);
+        if(!hasAtTime) queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(dt),{payload:{type:'workout',id:occ,stage:'timetogo'}});
+        // R15: T+15 workout repeat (a new stage) — fires if not started and unanswered (surface/cancel logic governs show)
+        queue('wk_repeat_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(startMs+_wkRepMin*60000),{payload:{type:'workout',id:occ,stage:'repeat'}});
       });
     });
   }catch(e){try{window.__nfErr={where:'wk-attime-guarantee',msg:e&&e.message,at:Date.now()};}catch(_){}}
@@ -3185,6 +3194,83 @@ function nfComplete(type,rawId){
   }catch(e){console.warn('[nf:complete]',e);return false;}
 }
 window.nfComplete=nfComplete;
+// ══════════════════ NOTIFICATION JOURNEY — Batch 2a backbone ══════════════════
+// R21: ONE config object for every journey offset (all clock times elsewhere derive from these).
+const NF_CFG={ taskFollowupMin:30, workoutRepeatMin:15, reAskMin:10, pendingStaleHours:48, morningClampLocal:'09:00' };
+window.NF_CFG=NF_CFG;
+// R13: journey definitions as DATA (one per type; no per-type code paths). T0 REUSES the existing at-time item
+// (tat_<id> / wk_timetogo_<rid>_<dt>); the task follow-up reuses fup_task_<id>; the workout repeat is a NEW stage.
+// No parallel items for the same moment (QUALITY BAR).
+const NF_JOURNEY={
+  task:{ type:'task', answers:['done','remind','move','notdone'],
+    stages:[ {key:'t0',item:'tat',offsetMin:0,ask:true}, {key:'followup',item:'fup_task',offsetMin:NF_CFG.taskFollowupMin,ask:true} ] },
+  workout:{ type:'workout', answers:['start','remind','move','notdone'],
+    stages:[ {key:'t0',item:'wk_timetogo',offsetMin:0,ask:true,deep:'workout'}, {key:'repeat',item:'wk_repeat',offsetMin:NF_CFG.workoutRepeatMin,ask:true,deep:'workout'} ] }
+};
+window.NF_JOURNEY=NF_JOURNEY;
+// R23: per-occurrence journey record. Separate store; NEVER touches stats or streak; no migration (missing record = empty).
+const NF_JOURNEY_KEY='vt_journey';
+function nfJourneyKey(type,id){ return (type==='task')?('task:'+id):('workout:'+String(id)); }   // id = taskId, or rid__dt for a workout occurrence
+function nfJourneyAll(){ try{ return JSON.parse(localStorage.getItem(NF_JOURNEY_KEY)||'{}')||{}; }catch(_){ return {}; } }
+function nfJourneyGet(type,id){ try{ return nfJourneyAll()[nfJourneyKey(type,id)]||null; }catch(_){ return null; } }   // null = empty record (R23)
+function nfJourneySave(all){ try{ localStorage.setItem(NF_JOURNEY_KEY,JSON.stringify(all)); }catch(_){} }
+function nfJourneyRecord(type,id,entry){ try{ var all=nfJourneyAll(),k=nfJourneyKey(type,id); var rec=all[k]||{type:type,id:String(id),stages:[]}; rec.stages.push(Object.assign({at:Date.now()},entry)); all[k]=rec; nfJourneySave(all); }catch(_){} }
+function nfJourneyRecordShown(type,id,stage,surface){ nfJourneyRecord(type,id,{kind:'shown',stage:stage,surface:surface,shownAt:Date.now()}); }
+function nfJourneyRecordAnswer(type,id,stage,answer,extra){ nfJourneyRecord(type,id,Object.assign({kind:'answer',stage:stage,answer:answer,answeredAt:Date.now()},extra||{})); }
+function nfJourneyLatestAnswer(type,id){ var r=nfJourneyGet(type,id); if(!r||!r.stages)return null; var a=r.stages.filter(function(s){return s.kind==='answer';}); return a.length?a[a.length-1]:null; }
+function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); return !!(a&&(a.answer==='done'||a.answer==='notdone'||a.answer==='move'||a.answer==='start')); }   // terminal -> no more stages
+window.nfJourneyGet=nfJourneyGet;window.nfJourneyResolved=nfJourneyResolved;window.nfJourneyRecordShown=nfJourneyRecordShown;
+function _nfHHfromMs(ms){ try{ return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}); }catch(_){ return ''; } }
+// §4b: journey-record lines for the card "מסע" section — EXACT spec texts. {hh}=answer time, {dt}=new date/time.
+function nfJourneyLines(type,id){
+  var rec=nfJourneyGet(type,id); if(!rec||!rec.stages) return [];
+  var out=[];
+  rec.stages.filter(function(s){return s.kind==='answer';}).forEach(function(s){
+    var hh=_nfHHfromMs(s.answeredAt||s.at), dt=s.moveTo?new Date(s.moveTo).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+    var L={ done:'סימנת בוצע · '+hh, notdone:'סימנת לא בוצע · '+hh, remind:'ביקשת תזכורת חוזרת · '+hh, move:'דחית ל-'+dt+' · '+hh,
+            start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh };
+    var key=(type==='workout'&&s.answer==='notdone')?'wk_notdone':s.answer;
+    if(L[key])out.push(L[key]);
+  });
+  return out;
+}
+window.nfJourneyLines=nfJourneyLines;
+// cancel every push/in-app leg of an occurrence (R8 "cancel obsolete legs"); optional keepT0 for the re-ask.
+function nfJourneyStageIds(type,id,keepT0){
+  var ids;
+  if(type==='task') ids=['tat_'+id,'fup_task_'+id,'task_'+id,'tmorning_'+id,'overdue_'+id];
+  else { var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__'); ids=['wk_timetogo_'+rid+'_'+dt,'wk_repeat_'+rid+'_'+dt,'wk_unlock_'+rid+'_'+dt,'wk_warmup_'+rid+'_'+dt,'wk_rescue_'+rid+'_'+dt]; }
+  if(keepT0) ids=ids.filter(function(x){ return !/^tat_|^wk_timetogo_/.test(x); });
+  return ids;
+}
+function nfCancelOccurrence(type,id,keepT0){ try{ nfJourneyStageIds(type,id,keepT0).forEach(function(sid){ try{ if(window.Notify&&Notify.cancelPush)Notify.cancelPush(sid); }catch(_){} }); }catch(_){} }
+// "בעוד 10 דק'": re-ask the T0 at now+reAskMin (overwrites the same at-time item; replaces the standing repeat which was cancelled).
+function nfReAsk(type,id){ try{
+  var fireAt=new Date(Date.now()+NF_CFG.reAskMin*60000).toISOString(), entry;
+  if(type==='task') entry={id:'tat_'+id,title:'_',body:'_',fireAt:fireAt,payload:{type:'task',id:String(id),stage:'primary'}};
+  else { var p=String(id).split('__'); entry={id:'wk_timetogo_'+p[0]+'_'+p.slice(1).join('__'),title:'_',body:'_',fireAt:fireAt,payload:{type:'workout',id:String(id),stage:'timetogo'}}; }
+  if(typeof nfUploadSerialized==='function')nfUploadSerialized([entry],'re-ask');   // nfEnrich rebuilds the S8 title/body
+}catch(_){} }
+// R8: THE one answer function for every leg/stage. Identical state update + journey record + cancel the obsolete legs.
+function nfJourneyAnswer(type,id,answer,opts){
+  opts=opts||{}; var stage=opts.stage||'t0';
+  try{
+    if(type==='task'){
+      if(answer==='done'){ nfComplete('task',id); nfJourneyRecordAnswer('task',id,stage,'done'); nfCancelOccurrence('task',id); }
+      else if(answer==='notdone'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(t){ t.notDone=true; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'notdone'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // the ONLY path to "missed" (explicit)
+      else if(answer==='remind'){ nfJourneyRecordAnswer('task',id,stage,'remind'); nfCancelOccurrence('task',id,true); nfReAsk('task',id); }
+      else if(answer==='move'){ nfJourneyRecordAnswer('task',id,stage,'move'); nfCancelOccurrence('task',id); try{ openPostpone('task',id); }catch(_){} }   // occurrence-keyed restart: old legs cancelled; the move save reschedules a fresh journey
+      return true;
+    }
+    var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__');
+    if(answer==='start'){ nfJourneyRecordAnswer('workout',id,stage,'start'); nfCancelOccurrence('workout',id); try{ if(window.WorkoutHome&&WorkoutHome.openFromNotif)WorkoutHome.openFromNotif(rid,dt,'start'); else if(window._v2RouteAction)_v2RouteAction('open','workout',id); }catch(_){} }   // deep link to the start screen; completion ONLY by a saved session (R9)
+    else if(answer==='notdone'){ nfJourneyRecordAnswer('workout',id,stage,'notdone'); nfCancelOccurrence('workout',id); }
+    else if(answer==='remind'){ nfJourneyRecordAnswer('workout',id,stage,'remind'); nfCancelOccurrence('workout',id,true); nfReAsk('workout',id); }
+    else if(answer==='move'){ nfJourneyRecordAnswer('workout',id,stage,'move'); nfCancelOccurrence('workout',id); try{ openPostpone('routine',rid,dt); }catch(_){} }
+    return true;
+  }catch(e){ console.warn('[nf:answer]',e); return false; }
+}
+window.nfJourneyAnswer=nfJourneyAnswer;
 // v70 (symptom A): on load, backfill completedDates from completed SESSIONS whose planned-instance link failed. Last 14
 // days, idempotent (only adds a missing date), non-destructive (never touches session data). For each reconciled
 // occurrence: resolve stale missed center/ledger rows, and (via reschedule) cancel its scheduled missed push. Logged to
