@@ -543,6 +543,15 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
         </div>
         <label class="rtoggle"><input type="checkbox" id="nf-v53-toggle" checked onchange="toggleNotifV53(this.checked)"><span class="rtoggle-sl"></span></label>
       </div>
+      <!-- notification delivery status + real-path self-test -->
+      <div class="settings-row" onclick="nfOpenStatus()">
+        <div class="settings-row-ico" style="background:rgba(134,184,154,.18);color:#86B89A">📡</div>
+        <div class="settings-row-body">
+          <div class="settings-row-title">מצב התראות</div>
+          <div class="settings-row-sub" id="nfStatusSub">הרשאה, מנוי, העלאה אחרונה, והבאות בתור</div>
+        </div>
+        <div class="settings-row-arrow">›</div>
+      </div>
       <!-- banner-looks: opens the "נראות הבאנרים" screen (presentation only — never changes when/why a banner fires) -->
       <div class="settings-row" onclick="nfbOpenLooks()">
         <div class="settings-row-ico" style="background:rgba(216,184,120,.18);color:#D8B878">🎨</div>
@@ -2235,7 +2244,8 @@ function registerWithEmail(){
   gAuth={email,name,picture:''};
   localStorage.setItem('vt_auth',JSON.stringify(gAuth));showApp();
 }
-function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{nfReconcileCompletions();}catch(_){}},700);setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}}});}
+function showApp(){document.getElementById('loginScreen').classList.add('hidden');document.getElementById('app').style.display='';updateUserChip();render();updateBadge();updateGreeting();scheduleNotifications();scheduleEmailReminders();scheduleWeeklyReminderNotifs();ensureSubscribed();loadNotifSettings();try{nfNormalizeWorkoutRoutines();}catch(_){}scheduleSmartPushNotifs();initCalPanel();updatePendingBadge();setTimeout(checkSWShare,800);setTimeout(maybeShowDailyPopup,1200);setTimeout(maybeAutoDriveBackup,3000);setTimeout(maybeShowWeeklyRoutinePattern,2000);setTimeout(maybeShowGEReminder,4000);setTimeout(maybeAlfredWelcome,2500);setTimeout(maybeWeeklyLetter,5000);if(typeof initFabDrag==='function')initFabDrag();setTimeout(()=>{try{nfReconcileCompletions();}catch(_){}},700);setTimeout(()=>{try{startMissedScanLoop();}catch(_){}},6000);setTimeout(()=>{try{notifV2BootSync();}catch(_){}},100);setTimeout(()=>{try{notifV2HandleUrlAction();}catch(_){}},300);setTimeout(()=>{try{window.Notify&&Notify.syncOnOpen();}catch(_){}},140);if(!window._nfSchedIv&&window.Notify){window._nfSchedIv=setInterval(()=>{try{Notify.schedulerTick();nfMissedScan();}catch(_){}},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{Notify.schedulerTick();Notify.syncOnOpen();nfMissedScan();}catch(_){}try{nfFlushPendingUpload();}catch(_){}}});}
+  try{nfFlushPendingUpload();}catch(_){}   // INVARIANT 2: retry any upload that failed while the app was away
   setTimeout(()=>{try{nfMissedScan();}catch(_){}},6500);}   // fix4: scan missed on open (never-deleted instances get the decision sheet)
 function showLogin(){document.getElementById('loginScreen').classList.remove('hidden');document.getElementById('app').style.display='none'}
 function updateUserChip(){
@@ -2791,6 +2801,19 @@ function buildSmartPushBatch(windowMs){
       });
     });
   }catch(e){try{window.__nfErr={where:'inline-journey',msg:e&&e.message,at:Date.now()};}catch(_){}}
+  // C1 GUARANTEE: a planned workout ALWAYS emits at least its AT-TIME stage, with NO dependence on program resolution.
+  // WorkoutHome.notifs needs a resolved program and the inline path above excludes kind:'workout'+programId — so a
+  // workout routine whose program is unresolved or resolves late produced 0 events and was never uploaded. queue() dedups
+  // by id, so when a lead-up/at-time was already produced this is a no-op; otherwise it supplies the at-time push from the
+  // instance start + routine name alone (title + time are enough). Lead-up stages still come from the resolvable paths.
+  try{
+    routines.filter(r=>r.enabled&&isWorkoutRoutine(r)).forEach(r=>{ const rid=r.id;
+      (liveRoutineInstances(r)||[]).forEach(i=>{ const dt=i.dt;
+        if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // same completion guard as the journey (no at-time for a done instance)
+        queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(dt),{payload:{type:'workout',id:rid+'__'+dt,stage:'timetogo'}});
+      });
+    });
+  }catch(e){try{window.__nfErr={where:'wk-attime-guarantee',msg:e&&e.message,at:Date.now()};}catch(_){}}
   return batch;
 }
 // PRIORITY 1 / fix1: a routine is a "workout" for the journey if kind==='workout' OR its name reads like a workout.
@@ -2859,17 +2882,72 @@ async function fetchCalendarNotifs(){
 async function cleanupPushServer(validIds){
   if(PUSH_SERVER.includes('REPLACE'))return;
   const userId=gAuth?.email||'anon';
-  try{const r=await pushFetch('/cleanup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,validIds})});window.__wkCleanupFailed=!r.ok;}
-  catch(e){console.warn('cleanupPushServer:',e);window.__wkCleanupFailed=true;}// N4: record failure so 'מצב התראות' can surface it (not silent)
+  try{const r=await pushFetch('/cleanup',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,body:JSON.stringify({userId,validIds})});window.__wkCleanupFailed=!r.ok;}   // C2: keepalive survives suspension
+  catch(e){window.__wkCleanupFailed=true;}// N4: record failure so 'מצב התראות' can surface it (not silent)
 }
-async function scheduleSmartPushNotifs(){
+// ── Upload reliability (INVARIANT 2) ──────────────────────────────────────────────
+// Serialized (one POST in flight, latest batch wins), retried with backoff, failure persisted to a queue that is
+// retried on next open/visibilitychange, and the result recorded for the "מצב התראות" status row — never a bare warn.
+const NF_PENDING_KEY='vt_push_pending',NF_STATUS_KEY='vt_push_status';
+function nfSetUploadStatus(st){try{localStorage.setItem(NF_STATUS_KEY,JSON.stringify(st));}catch(_){}try{if(typeof updateNotifStatusRow==='function')updateNotifStatusRow();}catch(_){}}
+function nfGetUploadStatus(){try{return JSON.parse(localStorage.getItem(NF_STATUS_KEY)||'null');}catch(_){return null;}}
+function nfSavePendingUpload(b){try{localStorage.setItem(NF_PENDING_KEY,JSON.stringify(b||[]));}catch(_){}}
+function nfGetPendingUpload(){try{return JSON.parse(localStorage.getItem(NF_PENDING_KEY)||'null');}catch(_){return null;}}
+function nfClearPendingUpload(){try{localStorage.removeItem(NF_PENDING_KEY);}catch(_){}}
+// C6: upload journal — last 20 entries, kept 7 days. The forensic record for any future failure.
+const NF_JOURNAL_KEY='vt_push_journal';
+function nfJournalAdd(e){try{let j=[];try{j=JSON.parse(localStorage.getItem(NF_JOURNAL_KEY)||'[]')||[];}catch(_){j=[];}const wk=Date.now()-7*86400000;j=j.filter(x=>x&&x.at>wk);j.unshift(Object.assign({at:Date.now()},e));localStorage.setItem(NF_JOURNAL_KEY,JSON.stringify(j.slice(0,20)));}catch(_){}}
+function nfJournalGet(){try{return(JSON.parse(localStorage.getItem(NF_JOURNAL_KEY)||'[]')||[]).filter(x=>x&&x.at>Date.now()-7*86400000);}catch(_){return [];}}
+function _nfTimedItems(batch){try{return(batch||[]).filter(n=>n&&n.id&&/^(tat_|task_|wk_)/.test(n.id)).map(n=>({id:n.id,t:n.fireAt}));}catch(_){return [];}}
+window.nfJournalGet=nfJournalGet;
+let _nfUploadInFlight=null,_nfUploadNext=null,_nfUploadTrig='schedule';
+async function nfUploadSerialized(batch,trigger){
+  _nfUploadNext=batch;_nfUploadTrig=trigger||'schedule';         // latest wins — coalesce bursts into one in-flight chain
+  if(_nfUploadInFlight)return _nfUploadInFlight;
+  _nfUploadInFlight=(async()=>{let ok=false;try{while(_nfUploadNext){const b=_nfUploadNext,tr=_nfUploadTrig;_nfUploadNext=null;ok=await nfUploadWithRetry(b,tr);}}finally{_nfUploadInFlight=null;}return ok;})();
+  return _nfUploadInFlight;
+}
+async function nfUploadWithRetry(batch,trigger){
+  let delay=500,tries=0;
+  for(let i=0;i<3;i++){
+    tries++;
+    const ok=await scheduleToPushServer(batch);
+    if(ok){nfClearPendingUpload();nfSetUploadStatus({ok:true,at:Date.now(),count:(batch||[]).length});nfJournalAdd({trigger:trigger||'schedule',count:(batch||[]).length,timed:_nfTimedItems(batch),result:tries>1?'retried-ok':'ok'});return true;}
+    if(i<2){await new Promise(r=>setTimeout(r,delay));delay*=2;}
+  }
+  nfSavePendingUpload(batch);nfSetUploadStatus({ok:false,at:Date.now(),count:(batch||[]).length});nfJournalAdd({trigger:trigger||'schedule',count:(batch||[]).length,timed:_nfTimedItems(batch),result:'failed'});return false;   // visible failure, queued for retry
+}
+async function nfFlushPendingUpload(){try{const b=nfGetPendingUpload();if(b&&b.length)await nfUploadSerialized(b);}catch(_){}}
+// C5 re-schedule + C2 survival: when the app goes to background / unloads, re-upload the current batch with keepalive.
+// This RESTORES any push schedulerTick proactively cancelled while visible whose T0 has NOT passed (buildSmartPushBatch
+// drops delay<=0, so events already fired are not re-scheduled -> no repeat), and flushes the pending queue. keepalive
+// lets the POST complete even as the page is suspended.
+function nfUploadOnHidden(){
+  try{ if(('Notification'in window)&&Notification.permission==='granted'){ let b=[];try{b=buildSmartPushBatch()||[];}catch(_){b=[];} if(b.length)nfUploadSerialized(b,'hidden'); } }catch(_){}
+  try{nfFlushPendingUpload();}catch(_){}
+}
+window.nfFlushPendingUpload=nfFlushPendingUpload;window.nfGetUploadStatus=nfGetUploadStatus;window.nfUploadOnHidden=nfUploadOnHidden;
+try{ document.addEventListener('visibilitychange',()=>{if(document.hidden)nfUploadOnHidden();}); window.addEventListener('pagehide',nfUploadOnHidden); }catch(_){}
+
+async function scheduleSmartPushNotifs(trigger){
   if(!('Notification'in window)||Notification.permission!=='granted')return;
-  const appBatch=buildSmartPushBatch();
-  _calCache=await fetchCalendarNotifs();
-  const all=[...appBatch,..._calCache];
-  const validIds=all.map(n=>n.id);
-  if(all.length)await scheduleToPushServer(all);
-  cleanupPushServer(validIds);// async cleanup — don't await
+  // INVARIANT 1: the stale sweep (cleanup) runs ONLY when the build is trustworthy. A thrown build, a source that did
+  // not load, or a degenerate workout-journey emit (workout instances due in-window but 0 wk_ produced) must NOT trigger
+  // cleanup — otherwise an already-uploaded, still-valid FUTURE push would be deleted by this run.
+  let appBatch=[],buildOk=true;
+  try{appBatch=buildSmartPushBatch()||[];}catch(e){buildOk=false;appBatch=[];}
+  const sourcesOk=!!(window.WorkoutHome&&typeof WorkoutHome.notifs==='function');
+  let journeyOk=true;
+  try{
+    const now=Date.now(),WIN=48*3600000;
+    const wkInst=(typeof getRoutineInstances==='function'?getRoutineInstances():[]).filter(i=>{try{const r=(routines||[]).find(x=>String(x.id)===String(i.routineId));return r&&isWorkoutRoutine(r)&&!i.completed&&!i.skipped&&+new Date(i.datetime)>now&&+new Date(i.datetime)<=now+WIN;}catch(_){return false;}});
+    if(wkInst.length>0&&appBatch.filter(n=>/^wk_/.test(n.id)).length===0)journeyOk=false;   // instances exist but journey emitted nothing -> do not sweep
+  }catch(_){}
+  let cal=[];try{cal=await fetchCalendarNotifs();_calCache=cal;}catch(_){cal=_calCache||[];}
+  const all=[...appBatch,...cal];
+  if(all.length)await nfUploadSerialized(all,trigger||'schedule');
+  if(buildOk&&sourcesOk&&journeyOk){const kept=[...all.map(n=>n.id),...(window.__nfProtectIds||[])];cleanupPushServer(kept);try{nfJournalAdd({trigger:'cleanup-sweep',result:'ok',keptCount:kept.length,keptTimed:_nfTimedItems(all).map(x=>x.id)});}catch(_){}}   // safe stale sweep only; never sweep an in-flight self-test push
+  else{try{window.__nfCleanupSkipped={buildOk,sourcesOk,journeyOk,at:Date.now()};nfJournalAdd({trigger:'cleanup-skipped',result:'skipped',reason:{buildOk,sourcesOk,journeyOk}});}catch(_){}}
 }
 let pjWeekOffset=0,pjSelectedDay=null;
 async function renderPushJourney(){
@@ -3288,6 +3366,75 @@ function nfbOpenLooks(){ try{
   nfbRenderLooksBody(ov.querySelector('.nfb-s-body'));
 }catch(e){ try{toast('נראות: '+(e&&e.message));}catch(_){} } }
 window.nfbOpenLooks=nfbOpenLooks;
+// ── "מצב התראות" (item 8): delivery status + a real-path self-test (build -> upload -> worker -> push -> SW receipt) ──
+function _nfHHMM(ms){try{return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});}catch(_){return '';}}
+function updateNotifStatusRow(){
+  try{const el=document.getElementById('nfStatusSub');if(!el)return;const st=(typeof nfGetUploadStatus==='function')?nfGetUploadStatus():null;
+    const perm=('Notification'in window)?Notification.permission:'—';
+    el.textContent=(perm==='granted'?'פעיל':'הרשאה: '+perm)+(st?(' · העלאה '+(st.ok?'תקינה':'נכשלה')+' '+_nfHHMM(st.at)):' · טרם הועלה');
+  }catch(_){}
+}
+async function nfNextScheduled(n){
+  try{let b=[];try{b=buildSmartPushBatch()||[];}catch(_){b=[];}
+    return b.filter(x=>x&&x.fireAt&&+new Date(x.fireAt)>Date.now()).sort((a,b2)=>+new Date(a.fireAt)-+new Date(b2.fireAt)).slice(0,n||5);
+  }catch(_){return [];}
+}
+async function nfSubState(){try{if(!('serviceWorker'in navigator))return 'אין SW';const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.getSubscription();return sub?'מנוי פעיל':'לא רשום';}catch(_){return 'לא ידוע';}}
+function nfEnsureStatusCSS(){if(document.getElementById('nf-status-css'))return;const st=document.createElement('style');st.id='nf-status-css';
+  st.textContent='#nfStatus{position:fixed;inset:0;z-index:8000;background:#0C0C0F;color:#F5F5F7;display:flex;flex-direction:column;overflow:hidden}'
+    +'#nfStatus .nfs-top{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 12px;border-bottom:.5px solid rgba(255,255,255,.1);flex:none}'
+    +'#nfStatus .nfs-top h2{font-size:18px;font-weight:700;margin:0;flex:1}'
+    +'#nfStatus .nfs-close{width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.08);color:#F5F5F7;font-size:20px;cursor:pointer;flex:none}'
+    +'#nfStatus .nfs-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px}'
+    +'.nfs-card{background:rgba(255,255,255,.04);border:.5px solid rgba(255,255,255,.1);border-radius:16px;padding:14px;margin-bottom:14px}'
+    +'.nfs-k{font-size:12px;color:rgba(235,235,245,.55);margin-bottom:4px}.nfs-v{font-size:15px;font-weight:600}'
+    +'.nfs-row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:.5px solid rgba(255,255,255,.06);font-size:14px}.nfs-row:last-child{border-bottom:0}'
+    +'.nfs-ok{color:#86B89A}.nfs-bad{color:#D98B73}'
+    +'.nfs-btn{width:100%;min-height:48px;border-radius:16px;border:0;background:linear-gradient(180deg,#D8F0E0,#78AA8B);color:#0C2216;font-family:inherit;font-size:15px;font-weight:650;cursor:pointer}'
+    +'.nfs-result{margin-top:10px;font-size:14px;font-weight:600;min-height:20px}';
+  (document.head||document.documentElement).appendChild(st);}
+async function nfOpenStatus(){try{
+  try{if(document.getElementById('settingsSheet')&&document.getElementById('settingsSheet').classList.contains('on')&&typeof closeSettings==='function')closeSettings();}catch(_){}
+  nfEnsureStatusCSS();
+  const ex=document.getElementById('nfStatus');if(ex)ex.remove();
+  const ov=document.createElement('div');ov.id='nfStatus';ov.setAttribute('dir','rtl');
+  ov.innerHTML='<div class="nfs-top"><button type="button" class="nfs-close" aria-label="סגור">✕</button><h2>מצב התראות</h2></div><div class="nfs-body"><div id="nfsBody">טוען…</div></div>';
+  document.body.appendChild(ov);
+  ov.querySelector('.nfs-close').onclick=()=>ov.remove();
+  const perm=('Notification'in window)?Notification.permission:'—';
+  const sub=await nfSubState();
+  const st=(typeof nfGetUploadStatus==='function')?nfGetUploadStatus():null;
+  const next=await nfNextScheduled(5);
+  const body=ov.querySelector('#nfsBody');if(!body)return;
+  const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  body.innerHTML=
+    '<div class="nfs-card"><div class="nfs-k">הרשאה · מנוי</div><div class="nfs-v">'+esc(perm==='granted'?'הרשאה פעילה':'הרשאה: '+perm)+' · '+esc(sub)+'</div></div>'
+    +'<div class="nfs-card"><div class="nfs-k">העלאה אחרונה</div><div class="nfs-v '+(st?(st.ok?'nfs-ok':'nfs-bad'):'')+'">'+(st?((st.ok?'✓ הצליחה ':'✕ נכשלה ')+_nfHHMM(st.at)+' · '+(st.count||0)+' פריטים'):'טרם בוצעה העלאה')+'</div></div>'
+    +'<div class="nfs-card"><div class="nfs-k">מתוכנן באפליקציה (לא אומת בשרת)</div>'+(next.length?next.map(n=>'<div class="nfs-row"><span>'+esc((window.Notify?Notify.strip(n.title||''):(n.title||'')).slice(0,32))+'</span><span>'+_nfHHMM(+new Date(n.fireAt))+'</span></div>').join(''):'<div class="nfs-v">אין התראות מתוזמנות</div>')+'</div>'
+    +'<div class="nfs-card"><button type="button" class="nfs-btn" id="nfsTestBtn">שלח בדיקה עוד דקה</button><div class="nfs-result" id="nfsResult" aria-live="polite"></div></div>'
+    +'<div class="nfs-card"><div class="nfs-k">יומן העלאות (7 ימים אחרונים)</div><div id="nfsJournal"></div></div>';
+  const btn=body.querySelector('#nfsTestBtn'),res=body.querySelector('#nfsResult');
+  if(btn)btn.onclick=()=>{btn.disabled=true;nfSelfTest(res).finally(()=>{try{btn.disabled=false;}catch(_){}});};
+  // C6 journal: trigger, item count, timed task/workout ids+times, result, cleanup kept-set
+  try{const jEl=body.querySelector('#nfsJournal');const J=(typeof nfJournalGet==='function')?nfJournalGet():[];
+    jEl.innerHTML=J.length?J.slice(0,20).map(e=>{const tm=_nfHHMM(e.at);const timed=(e.timed||[]).map(x=>esc(x.id)+'@'+_nfHHMM(+new Date(x.t))).join(', ');const extra=e.result==='skipped'?('דולג '+JSON.stringify(e.reason||{})):e.trigger==='cleanup-sweep'?('ניקוי · שמר '+(e.keptCount||0)):((e.count||0)+' פריטים'+(timed?' · '+timed:''));return '<div class="nfs-row"><span>'+esc(e.trigger||'')+(e.result?' ['+esc(e.result)+']':'')+'</span><span>'+tm+'</span></div>'+(extra?'<div style="font-size:11px;color:rgba(235,235,245,.5);margin:-2px 0 4px">'+esc(extra)+'</div>':'');}).join(''):'<div class="nfs-v">אין רשומות עדיין</div>';
+  }catch(_){}
+}catch(e){try{toast('מצב התראות: '+(e&&e.message));}catch(_){}}}
+// real-path self-test: a +60s push through build->upload->worker->SW. Marked test (tag vt_demo_*): never persists, never counts.
+async function nfSelfTest(resultEl){
+  if(!('Notification'in window)||Notification.permission!=='granted'){if(resultEl)resultEl.textContent='אין הרשאת התראות';return;}
+  const id='nftest_'+Date.now(),fireAt=new Date(Date.now()+60000).toISOString();
+  window.__nfProtectIds=[...(window.__nfProtectIds||[]),id];   // survive the cleanup sweep until it fires
+  let got=false;
+  const onMsg=e=>{if(e&&e.data&&e.data.type==='VT_TEST_PUSH'){got=true;if(resultEl)resultEl.textContent='✓ התקבלה ב-'+_nfHHMM(e.data.at);fin();}};
+  function fin(){try{navigator.serviceWorker.removeEventListener('message',onMsg);}catch(_){}window.__nfProtectIds=(window.__nfProtectIds||[]).filter(x=>x!==id);}
+  try{navigator.serviceWorker.addEventListener('message',onMsg);}catch(_){}
+  if(resultEl)resultEl.textContent='נשלח — ממתין (עד ~2 דק׳)…';
+  let ok=false;try{ok=await scheduleToPushServer([{id,title:'🧪 בדיקת התראות',body:'בדיקה — התקבלה?',fireAt,payload:{test:true},tag:'vt_demo_selftest'}]);}catch(_){ok=false;}
+  if(!ok){if(resultEl)resultEl.textContent='✕ ההעלאה נכשלה';fin();return;}
+  setTimeout(()=>{if(!got){if(resultEl)resultEl.textContent='✕ לא התקבלה';fin();}},130000);
+}
+window.nfOpenStatus=nfOpenStatus;window.updateNotifStatusRow=updateNotifStatusRow;
 // fix5/decision2: ONE read accessor over BOTH settings stores (no storage migration). Workout moments read the workout
 // notif store (WorkoutHome.readNotif); task/routine moments read notifSettings. Settings UI keeps writing the existing stores.
 function nfPref(momentId){
@@ -3939,7 +4086,7 @@ function to24hText(text){
 }
 
 // ── Tasks ─────────────────────────────────────────────────────────────────────
-function addTask(text,extras){
+async function addTask(text,extras){
   if(!text.trim())return;
   const n=to24hText(text.trim());
   const reminderMins=+(document.getElementById('siriReminderMins')?.value||0);
@@ -3947,7 +4094,7 @@ function addTask(text,extras){
   let id=Date.now();while(tasks.some(x=>x.id===id))id++;   // two tasks in one millisecond must not share an id
   const task={id,text:n,category:detectCat(text),datetime:(extras&&extras.datetime)||detectTime(text).toISOString(),createdAt:new Date().toISOString(),completed:false,reminderMins,morningAlert,url:(extras&&extras.url)||null,image:(extras&&extras.image)||null};
   tasks.unshift(task);save();render();toast('✓ נרשם, אדוני');vibrate([10,30,10]);syncTask(task);
-  scheduleSmartPushNotifs();
+  await scheduleSmartPushNotifs();   // create path: awaited; upload serialized + retried + persisted on failure (INVARIANT 2)
 }
 function sendEmailNotification(task){
   if(!gAuth?.email)return;
@@ -5796,10 +5943,12 @@ function nfEnrich(n){
     } else if(p.type==='task'||p.type==='routine'){
       // Part3-3: each purpose keeps its own wording. followup = AFTER ("איך הלך?"); overdue = MISS ("פספסת");
       // morning = summary; otherwise distinguish AT-TIME vs BEFORE by the REAL minutes to the start.
+      // INVARIANT 4: ONE function decides userSet — nfIsUserSet, the SAME call buildSmartPushBatch uses (no divergent regex).
+      n.userSet=nfIsUserSet(p);
       if(/followup/.test(s)){n.alfred=true;n.moment='r_after';n.level=1;}
       else if(/overdue/.test(s)){n.alfred=true;n.moment='r_miss';n.level=2;}
       else if(/morn/.test(s)){n.alfred=true;n.moment='r_morning_summary';n.level=1;}
-      else { const _mb=nfMinsBefore(n); n.userSet=true;   // the user chose this reminder time
+      else { const _mb=nfMinsBefore(n);   // the user chose this reminder time (userSet set above)
         if(_mb>1){n.moment='r_before_time';n.level=2;n.quietBypass=true;}   // fires before the start -> "בעוד N דקות"
         else {n.moment='r_at_time';n.level=3;} }                            // fires at the start -> "זה הזמן"
     } else if(p.type==='bill'){ n.alfred=true; n.moment=n.moment||'bill'; n.level=n.level||2; }
@@ -5816,14 +5965,27 @@ function nfEnrich(n){
   }catch(e){try{window.__nfErr={where:'nfEnrich',msg:e&&e.message,at:Date.now()};}catch(_){}}
   return n;
 }
+// returns true ONLY if the worker accepted the batch (HTTP ok). The serialized/retry layer (nfUploadSerialized)
+// uses this to retry + persist on failure; direct callers may ignore the return. No bare console.warn swallow.
+// C2: keepalive:true so the POST survives the page being suspended/unloaded right after a create; bodies are split
+// under 60KB (the keepalive limit is ~64KB) and sent as several keepalive POSTs.
 async function scheduleToPushServer(notifications){
-  if(PUSH_SERVER.includes('REPLACE'))return;
+  if(PUSH_SERVER.includes('REPLACE'))return false;
   const userId=gAuth?.email||'anon';
   try{(notifications||[]).forEach(nfEnrich);}catch(_){}
   try{notifications=(notifications||[]).filter(n=>!n.inAppOnly);}catch(_){}   // Item 4: inAppOnly events (card-unlock near warmup) never go to the worker — in-app + center only
   try{notifications=(notifications||[]).map(n=>(n.pushAt&&n.pushAt!==n.fireAt)?Object.assign({},n,{fireAt:n.pushAt}):n);}catch(_){}   // push leg uses the quiet-hours-shifted time (Alfred only); in-app keeps the natural fireAt. userSet/crm: pushAt===fireAt (no shift)
-  try{await ensureSubscribed();await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId,notifications})});}   // SUBSCRIPTION: register before scheduling so the cron has a target at fire time
-  catch(e){console.warn('scheduleToPushServer:',e);}
+  notifications=notifications||[];
+  // split into <60KB chunks (keepalive body limit); each chunk is its own keepalive POST
+  const chunks=[];let cur=[],curLen=JSON.stringify({userId,notifications:[]}).length;
+  for(const n of notifications){const nl=JSON.stringify(n).length+1;if(cur.length&&curLen+nl>60000){chunks.push(cur);cur=[];curLen=JSON.stringify({userId,notifications:[]}).length;}cur.push(n);curLen+=nl;}
+  if(cur.length||!chunks.length)chunks.push(cur);
+  try{
+    await ensureSubscribed();
+    let allOk=true;
+    for(const part of chunks){const r=await pushFetch('/schedule',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,body:JSON.stringify({userId,notifications:part})});if(!(r&&r.ok))allOk=false;}
+    return allOk;
+  }catch(e){return false;}
 }
 function scheduleNotifications(){
   if(window.Notify&&Notify.enabled())return;   // V53: the envelope + push pipeline deliver task/routine reminders once; old local notifs stand down (kill switch restores them)
@@ -6070,8 +6232,8 @@ function scheduleCustomNotifs(){
     const delay=next-now;
     if(delay>0&&delay<8*86400000){
       scheduledNotifIds.add(key);
-      // schedule via push server (works when app closed)
-      scheduleToPushServer([{id:'custom_'+n.id,title:'🔔 '+n.text,body:`${n.time||''}`,fireAt:next.toISOString()}]);
+      // C3: custom (user-set) reminders go through the serialize/retry/persist/visible layer, like task/routine pushes
+      nfUploadSerialized([{id:'custom_'+n.id,title:'🔔 '+n.text,body:`${n.time||''}`,fireAt:next.toISOString()}],'custom');
       setTimeout(()=>{
         showPushNotification({text:n.text,datetime:next.toISOString(),duration:0,notes:'',id:'custom_'+n.id});
         scheduledNotifIds.delete(key);scheduleCustomNotifs();
