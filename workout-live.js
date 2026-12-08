@@ -671,7 +671,7 @@
     sub.hidden = !sub.textContent;
     e.classList.add('on'); haptic();
     // V53 moment 7: route the PR through the envelope (ledger + center, green achievement) — the gold overlay stays the surface
-    try { var _pset = (info.set || '').replace(/[⁦-⁩]/g, ''); if (window.Notify && (!window.nfMomentEnabled || nfMomentEnabled('pr'))) Notify.fire('pr', { type: 'workout', surfaced: true, trigger: 'green', level: 3, entity: { id: (ui.ctx && ui.ctx.routineId) || label, label: label }, stage: 'pr', title: 'המאמן · שיא חדש', body: label + ' · ' + _pset + (info.kind === 'e1rm' && info.deltaKg > 0 ? ', +' + num(info.deltaKg) + ' מהפעם הקודמת.' : '.') }); else inboxPR(label, _pset); } catch (_) { }
+    try { var _pset = (info.set || '').replace(/[⁦-⁩]/g, ''); if (window.Notify && (!window.nfMomentEnabled || nfMomentEnabled('pr'))) Notify.fire('pr', { type: 'workout', surfaced: true, trigger: 'green', level: 3, entity: { id: (ui.ctx && ui.ctx.routineId) || label, label: label }, stage: 'pr', title: 'המאמן · שיא חדש', body: label + ' · ' + _pset + (info.kind === 'e1rm' && info.deltaKg > 0 ? ', +' + numIso(info.deltaKg) + ' מהפעם הקודמת.' : '.') }); else inboxPR(label, _pset); } catch (_) { }
     try { if (!prM && window.WkMascot) prM = window.WkMascot.mount($('wkPrM'), { mode: 'fire' }); if (prM) prM.set('pr'); } catch (_) { }
     clearTimeout(prTimer); prTimer = setTimeout(hidePR, 3000);            // closes on tap OR after 3 s (both themes)
   }
