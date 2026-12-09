@@ -436,6 +436,9 @@
       if (ev.type === 'workout' && root._v2RouteAction) { _v2RouteAction('open', 'workout', id != null ? id : 'insights'); return; }
       // task/routine snooze uses the existing postpone route; a plain open just focuses Home where the item lives
       if ((ev.type === 'task' || ev.type === 'routine') && ev.deepAction === 'snooze' && root._v2RouteAction) { _v2RouteAction('snooze', ev.type, id); return; }
+      // in-app parity (addendum): a TASK banner tap opens the confirm card for that exact occurrence (stage-aware),
+      // never a bare screen; the tap itself changes nothing (nfOpenConfirmCard only shows the card).
+      if (ev.type === 'task' && root.nfOpenConfirmCard) { root.nfOpenConfirmCard('task', id, ev.stage); return; }
       try { if (root.WkInbox && WkInbox.close) WkInbox.close(); } catch (_) { }
     } catch (_) { }
   }
