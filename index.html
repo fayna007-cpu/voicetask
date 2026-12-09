@@ -1973,8 +1973,12 @@ function _v2RouteAction(action,type,id,stage){
   // A missing/done task -> Home, no side effects. The tap itself never completes/postpones/changes anything.
   if(action==='open'&&type==='task'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('task',id,stage); }catch(_){} return true; }
   if(action==='open'&&type==='routine'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('routine',id,stage); }catch(_){} return true; }   // R28: routine tap -> its own confirm card
-  // Workout (Session 1): any tap/action lands on the READY screen preloaded (never auto-starts a session).
-  // "warm" focuses the warm-up; "mute" silences the rest of today. id = <routineId>__<dateStr>.
+  // BC-1 (Batch 3): a WORKOUT journey push tap lands on the CONFIRM CARD of that occurrence (stage-aware: lead-up אני מתכונן…;
+  // T0/repeat להתחיל עכשיו… whose primary button then opens the START screen; end התאמנתי…). The card is the journey surface;
+  // a done/missing occurrence -> nfOpenConfirmCard returns false and we fall through to the ready/start screen.
+  if(action==='open'&&type==='workout'&&id!=='insights'&&id!=='backup'){ try{ if(typeof nfOpenConfirmCard==='function'&&nfOpenConfirmCard('workout',id,stage))return true; }catch(_){} }
+  // Workout (Session 1): any OTHER action (start/warm/mute from the card) lands on the READY/START screen (never auto-starts a
+  // session). "warm" focuses the warm-up; "mute" silences the rest of today. id = <routineId>__<dateStr>.
   if(type==='workout'){
     // B3/B4: instance-less deep links — the weekly review opens the insights screen, the backup reminder opens the export
     if(id==='insights'){try{window.WorkoutHome&&WorkoutHome.openInsights();}catch(e){console.error('[v2:route] insights open failed',e);}return true;}
@@ -3339,6 +3343,8 @@ function nfEmitJourney(jkey,occId,Tms,opts){
     var when=nfStageTimeMs(st.off,Tms,durationMin,wkClock); if(!when)return;   // R18 skip rule
     var ms=when.ms;
     if(reAsk){ if(isT0)ms=reAsk; else if(st.key==='repeat')return; }            // condition 3: T0->+10, standing repeat suppressed
+    var isBefore=st.off&&(st.off.beforeMin!=null||st.off.eveningBefore||st.off.morningOf);
+    if(isBefore && ms>=Tms)return;                                             // a "before/lead-up" stage that lands at/after the event itself is not a lead-up -> drop (e.g. a 09:00 morning reminder for a 06:30 workout)
     if(!isT0 && ms<nowMs)return;                                               // R19: no past stage emitted late; T0 still happens
     var ask=!!st.ask, informational=false;
     if(st.confirmable && confirmed){ ask=false; informational=true; }           // R22: confirmed -> later pre-stages informational (no ask)
