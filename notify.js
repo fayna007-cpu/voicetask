@@ -366,26 +366,16 @@
   // ── slot 3: decision sheet (3 answers) ──
   var sheetOpen = false;
   function sheet(ev) {
-    return new Promise(function (resolve) {
-      // during an active set, wait for rest
-      if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting())) { var iv = setInterval(function () { if (!(root.WorkoutLive && WorkoutLive.mode() === 'live') || (root.WorkoutLive.isResting && WorkoutLive.isResting())) { clearInterval(iv); renderSheet(ev, resolve); } }, 1500); return; }
-      renderSheet(ev, resolve);
-    });
-  }
-  // R25 exceptions: during a live workout (not resting), while typing in an input, or while another modal/sheet is open ->
-  // the confirm card is NOT auto-opened as a sheet; a banner shows instead (the pending card follows later).
-  function nfSurfaceException() {
-    try {
-      if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting())) return true;
-      var ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')) return true;
-      if (document.querySelector('.nf-dim.on, .rsheet.on, .dp-modal.on, .routine-overlay.on, #nfbLooks, #nfStatus')) return true;   // another modal open
-    } catch (_) { }
-    return false;
+    // R25 (v6 user decision 2026-12-09): an ASK stage ALWAYS pops up as a sheet in the foreground — NO exception for a live
+    // workout or for typing. The old live-workout defer and the typing/live-workout banner fallback (nfSurfaceException) are
+    // REMOVED. Reason: the user prefers an unmissable pop-up over a banner that can be ignored. Safety (R25 a–d) is preserved
+    // because the sheet is a modal OVERLAY: it never touches the underlying input/draft/caret or the WorkoutLive timer/session
+    // (those live in the page/WorkoutLive behind the dim), and closing it restores the exact screen underneath. R25c queueing
+    // (an already-open sheet defers the next) stays via the sheetOpen gate below.
+    return new Promise(function (resolve) { renderSheet(ev, resolve); });
   }
   function renderSheet(ev, resolve) {
-    // R25: an ASK event under an exception -> banner only (not the sheet). Evaluated at SHOW time.
-    if (ev.ask && nfSurfaceException()) { banner(ev).then(function () { resolve && resolve(); }); return; }
-    if (sheetOpen) { setTimeout(function () { renderSheet(ev, resolve); }, 800); return; }
+    if (sheetOpen) { setTimeout(function () { renderSheet(ev, resolve); }, 800); return; }   // R25c: only an already-open confirm card queues the next one (never a banner, never dropped)
     sheetOpen = true;
     try { if (ev.ask && root.nfJourneyRecordShown && ev.entity) root.nfJourneyRecordShown(ev.type === 'workout' ? 'workout' : 'task', ev.entity.id, ev.stage || 't0', 'card'); } catch (_) { }   // R23: record the ask shown
     var f = ev.family; var dim = document.createElement('div'); dim.className = 'nf-dim'; dim.setAttribute('dir', 'rtl');
@@ -439,6 +429,7 @@
       // in-app parity (addendum): a TASK banner tap opens the confirm card for that exact occurrence (stage-aware),
       // never a bare screen; the tap itself changes nothing (nfOpenConfirmCard only shows the card).
       if (ev.type === 'task' && root.nfOpenConfirmCard) { root.nfOpenConfirmCard('task', id, ev.stage); return; }
+      if (ev.type === 'routine' && root.nfOpenConfirmCard) { root.nfOpenConfirmCard('routine', id, ev.stage); return; }   // R28: routine banner tap -> its own confirm card
       try { if (root.WkInbox && WkInbox.close) WkInbox.close(); } catch (_) { }
     } catch (_) { }
   }
@@ -518,6 +509,7 @@
     var jtask = p.type === 'task' && !p.meeting && /^(primary|followup)$/.test(p.stage || '');
     var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|morn|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too
     var jbefore = p.type === 'task' && !p.meeting && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
+    var jroutine = p.type === 'routine' && /^(primary|followup)$/.test(p.stage || '');   // R28: routine ask -> confirm sheet (existing answers/functions)
     // the emitter marks informational (R22-confirmed pre-stage) with p.ask===false -> banner, not a sheet.
     var isAsk = (p.ask !== false);
     var jwkLead = jwk && /^(eve|morn|warmup|unlock)$/.test(p.stage || '');
@@ -540,6 +532,9 @@
       actions = [mk('אני מטפל בזה', 'ack', true), mk('נדחה', 'move')];   // BC-1: informational banner shows the SAME buttons as its card (in-app parity); NOT an ask (banner, not sheet); tap opens the card
     } else if (jmeeting && A) {   // informational meeting pre-stage (R22 already confirmed) -> banner; tap opens the card
       actions = [mk('אני זוכר', 'confirm', true)];
+    } else if (jroutine && A) {   // R28/BC-2: routine ask -> confirm sheet; answers via the EXISTING functions (nfComplete->toggleRoutineComplete; openPostpone), NOT the task answer fn
+      actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
+      decision = true;
     } else if (p.type === 'workout') {
       if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
       else actions = [{ label: 'התחל', primary: true, navigate: true }, { label: 'דחה ב-15 דק׳' }];

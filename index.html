@@ -1972,6 +1972,7 @@ function _v2RouteAction(action,type,id,stage){
   // informational before-reminder shows "אני מטפל בזה"/"נדחה"; at-time/follow-up show בוצע/בעוד 10 דק'/נדחה/לא בוצע).
   // A missing/done task -> Home, no side effects. The tap itself never completes/postpones/changes anything.
   if(action==='open'&&type==='task'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('task',id,stage); }catch(_){} return true; }
+  if(action==='open'&&type==='routine'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('routine',id,stage); }catch(_){} return true; }   // R28: routine tap -> its own confirm card
   // Workout (Session 1): any tap/action lands on the READY screen preloaded (never auto-starts a session).
   // "warm" focuses the warm-up; "mute" silences the rest of today. id = <routineId>__<dateStr>.
   if(type==='workout'){
@@ -2125,8 +2126,8 @@ if('serviceWorker' in navigator){
 // (the planned workout is user-chosen); lead-up (unlock/warmup/eve/morn) + rescue stay Alfred. ONE function, used by
 // buildSmartPushBatch AND nfEnrich.
 function nfIsUserSet(payload){const p=payload||{};const s=p.stage||'';
-  if(p.type==='task'||p.type==='routine')return !/overdue|morn/.test(s);
-  if(p.type==='workout')return /^(timetogo|repeat|primary)$/.test(s);
+  if(p.type==='task'||p.type==='routine')return !/overdue|morn/.test(s);   // meeting stages (headsup/early/primary/repeat/end) all inherit here
+  if(p.type==='workout')return /^(timetogo|repeat|primary|eve|morn|warmup|unlock|end)$/.test(s);   // Batch 3: every workout journey stage (lead-up + end) inherits userSet; only 'rescue' stays Alfred
   return false;}
 
 // Quiet hours are fixed 22:00–08:00 local time. CRM bypasses the rule
@@ -2813,19 +2814,24 @@ function buildSmartPushBatch(windowMs){
   // PRIORITY 1 (board=truth): a workout-INTENT routine that is NOT kind:'workout' (no program -> WkBrief can't build it)
   // still gets the FULL journey here, inline, so it appears on the board AND is sent. nfEnrich rebuilds the S8 title/body.
   try{
-    const _wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
-    const _mo=(_wk.morning||'09:00').split(':').map(Number), _ev=(_wk.evening||'20:00').split(':').map(Number), _warm=(_wk.warmup!=null?_wk.warmup:45);
+    const _wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};   // morning/evening clock for the lead-up stage times (passed to nfEmitJourney)
     // covers: regular workout-intent routines AND kind:'workout' routines with NO program (WkBrief can't build those).
     // kind:'workout' WITH a program is handled by WorkoutHome.notifs above; queue() dedup (seen id) prevents any overlap.
     routines.filter(r=>r.enabled && isWorkoutRoutine(r) && !(r.kind==='workout' && r.programId)).forEach(r=>{
-      const rid=r.id, um=(r.wkUnlockMin!=null?r.wkUnlockMin:30);
+      const rid=r.id, nm=r.name||r.text||'אימון';
+      const _dur=(r.durationMin!=null?r.durationMin:(r.duration!=null?r.duration:NF_CFG.workoutEndDefaultDurationMin));
       (liveRoutineInstances(r)||[]).forEach(i=>{
         const dt=i.dt; if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // v70 guard: completed session (even if completedDates linking failed) emits no journey -> no missed/rescue
-        const start=new Date(dt), P={type:'workout',id:rid+'__'+dt};
-        const morn=new Date(start);morn.setHours(_mo[0],_mo[1],0,0);
-        const eve=new Date(start.getTime()-86400000);eve.setHours(_ev[0],_ev[1],0,0);
-        const J=[['eveningBefore',eve],['morning',morn],['warmup',new Date(start.getTime()-_warm*60000)],['unlock',new Date(start.getTime()-um*60000)],['timetogo',start],['rescue',new Date(start.getTime()+30*60000)]];
-        J.forEach(([st,when])=>queue('wk_'+st+'_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',when,{payload:Object.assign({stage:st},P)}));
+        const start=new Date(dt), occ=rid+'__'+dt;
+        // R13/R18/R22: the FULL workout journey (lead-up asks eve/morn/warmup/unlock, T0, repeat, end) from the ONE generic
+        // emitter — resolved/re-ask/confirmed-informational/past-drop handled inside. T0/repeat reuse wk_timetogo_/wk_repeat_.
+        if(typeof nfEmitJourney==='function'){
+          nfEmitJourney('workout',occ,+start,{name:nm,durationMin:_dur,nowMs:+now,wkClock:{morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')}}).forEach(leg=>{
+            queue(leg.id,leg.title,leg.body,new Date(leg.whenMs),{payload:leg.payload,actions:V2_DEFAULT_ACTIONS,requireInteraction:!!leg.ask});
+          });
+        }
+        // the 30-min "rescue" safety nudge stays an Alfred push (NOT a journey ask stage).
+        queue('wk_rescue_'+rid+'_'+dt,'אימון',nm,new Date(start.getTime()+30*60000),{payload:{type:'workout',id:occ,stage:'rescue'}});
       });
     });
   }catch(e){try{window.__nfErr={where:'inline-journey',msg:e&&e.message,at:Date.now()};}catch(_){}}
@@ -3323,7 +3329,9 @@ function nfStageTimeMs(off,Tms,durationMin,wkClock){
 // past is dropped; T0 always emitted). No per-type stage logic lives in the callers.
 function nfEmitJourney(jkey,occId,Tms,opts){
   opts=opts||{}; var J=NF_JOURNEY[jkey]; if(!J)return [];
-  var type=J.type, name=opts.name||'', durationMin=opts.durationMin, nowMs=(opts.nowMs!=null?opts.nowMs:Date.now()), wkClock=opts.wkClock||null, idSuffix=opts.idSuffix||occId;
+  // push-id suffix: tasks/meetings use the plain id (tat_<id>); workouts use the existing <rid>_<dt> form (occId is rid__dt),
+  // so the ids match the legacy wk_<stage>_<rid>_<dt>, _derivePayloadFromId, and nfJourneyStageIds (single underscores).
+  var type=J.type, name=opts.name||'', durationMin=opts.durationMin, nowMs=(opts.nowMs!=null?opts.nowMs:Date.now()), wkClock=opts.wkClock||null, idSuffix=opts.idSuffix||(jkey==='workout'?String(occId).replace('__','_'):occId);
   if(nfJourneyResolved(type,occId))return [];
   var reAsk=nfJourneyReAskMs(type,occId), confirmed=nfJourneyHasConfirm(type,occId), out=[];
   J.stages.forEach(function(st){
@@ -3410,7 +3418,9 @@ function nfJourneyAnswer(type,id,answer,opts){
       return true;
     }
     var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__');
-    if(answer==='start'){ nfJourneyRecordAnswer('workout',id,stage,'start'); nfCancelOccurrence('workout',id); try{ if(window.WorkoutHome&&WorkoutHome.openFromNotif)WorkoutHome.openFromNotif(rid,dt,'start'); else if(window._v2RouteAction)_v2RouteAction('open','workout',id); }catch(_){} }   // deep link to the start screen; completion ONLY by a saved session (R9)
+    if(answer==='confirm'){ nfJourneyRecordAnswer('workout',id,stage,'confirm'); }   // R22 "אני מתכונן" — NOT terminal; later lead-ups go informational
+    else if(answer==='start'){ nfJourneyRecordAnswer('workout',id,stage,'start'); nfCancelOccurrence('workout',id); try{ if(window.WorkoutHome&&WorkoutHome.openFromNotif)WorkoutHome.openFromNotif(rid,dt,'start'); else if(window._v2RouteAction)_v2RouteAction('open','workout',id); }catch(_){} }   // deep link to the start screen; completion ONLY by a saved session (R9)
+    else if(answer==='done'){ nfJourneyRecordAnswer('workout',id,stage,'done'); nfCancelOccurrence('workout',id); try{ if(window.WorkoutHome&&WorkoutHome.openFromNotif)WorkoutHome.openFromNotif(rid,dt,'start'); }catch(_){} }   // R16 end "התאמנתי" -> the EXISTING entry/completion path (a saved session is the only real completion); stop asking
     else if(answer==='notdone'){ nfJourneyRecordAnswer('workout',id,stage,'notdone'); nfCancelOccurrence('workout',id); }
     else if(answer==='remind'){ nfJourneyRecordAnswer('workout',id,stage,'remind'); nfCancelOccurrence('workout',id,true); if(typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs('re-ask'); }   // condition 3: ONE re-ask at +10, suppress the standing repeat
     else if(answer==='move'){ nfJourneyRecordAnswer('workout',id,stage,'move'); nfCancelOccurrence('workout',id); try{ openPostpone('routine',rid,dt); }catch(_){} }
@@ -3438,12 +3448,28 @@ function nfOpenConfirmCard(type,id,stage){
       Notify.sheet({type:type,ask:actions.length>0,decision:actions.length>0,entity:{id:id},stage:stage||'primary',family:'lav',title:title,body:body,actions:actions});
       return true;
     }
+    if(type==='routine'){   // R28: a routine opens its OWN card with the routine's EXISTING answers/functions (toggleRoutineComplete via nfComplete; openPostpone). NEVER the task answer function.
+      var rp=String(id).split('__'), rrid=rp[0], rdt=rp.slice(1).join('__');
+      var rr=(routines||[]).find(function(x){return String(x.id)===String(rrid);}); if(!rr)return false;
+      if((rr.completedDates||[]).indexOf(rdt)>=0 || (typeof nfSessionDone==='function'&&nfSessionDone(rrid,rdt)))return false;   // done -> Home, no side effect
+      var rnm=rr.name||rr.text||'';
+      var rdone=function(){ try{ if(window.nfComplete)nfComplete('routine',id); }catch(_){} };
+      var rmove=function(){ try{ openPostpone('routine',rrid,rdt); }catch(_){} };   // routines keep their existing missed semantics (R28: unchanged)
+      Notify.sheet({type:'routine',ask:true,decision:true,entity:{id:id},stage:stage||'primary',family:'lav',title:rnm+' · עכשיו',body:'האם בוצע?',actions:[{label:'בוצע',primary:true,deep:false,action:rdone},{label:'דחה לשעה',deep:false,action:rmove}]});
+      return true;
+    }
     if(type==='task'&&stage==='before'){   // BC-1: informational pre-reminder card — acknowledge (does NOT complete) or move
       actions=[mk('אני מטפל בזה','ack',true),mk('נדחה','move')];
       title=nm; body='תזכורת מוקדמת';
     } else if(type==='workout'){
-      actions=[mk('להתחיל עכשיו','start',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא אתאמן','notdone')];
-      title=nm+' · זמן להתחיל'; body='לחץ כדי להתחיל את האימון';
+      var wrr=(routines||[]).find(function(x){return String(x.id)===String(String(id).split('__')[0]);}); var wnm=wrr?(wrr.name||wrr.text||''):(nm||'אימון');
+      var wp={type:'workout',id:id,stage:stage||'timetogo'};
+      if(stage==='warmup')wp._minsBefore=NF_CFG.workoutWarmupBeforeMin; else if(stage==='unlock')wp._minsBefore=NF_CFG.workoutUnlockBeforeMin;   // §4 lead-up {n}
+      var wjt=(typeof nfJourneyText==='function')?nfJourneyText(wp):null;
+      if(/^(eve|morn|warmup|unlock)$/.test(stage||'')){ actions=[mk('אני מתכונן','confirm',true),mk('נדחה','move'),mk('לא אתאמן','notdone')]; }   // §3 workout lead-up
+      else if(stage==='end'){ actions=[mk('התאמנתי','done',true),mk('לא התאמנתי','notdone'),mk('נדחה','move')]; }                                  // §3 workout end (R16)
+      else { actions=[mk('להתחיל עכשיו','start',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא אתאמן','notdone')]; }                    // §3 workout T0/repeat
+      if(wjt){ title=wjt.title; body=wjt.body; } else { title=wnm+' · זמן להתחיל'; body='לחץ כדי להתחיל את האימון'; }
     } else {
       actions=[mk('בוצע','done',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא בוצע','notdone')];
       var _past=(type==='task')&&t&&t.datetime&&(+new Date(t.datetime)<Date.now());   // R10/§4 pending card: a past, unanswered task opened later
@@ -6248,16 +6274,19 @@ function nfEnrich(n){
       if(/^repeat$/.test(s)){n.moment='wk_repeat';n.level=3;n.quietBypass=true;}   // R15: T+15 workout repeat
       else if(s==='restEnd'){n.moment='rest_end';n.level=1;}
       else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;
-        // Item 4: if the card-unlock is within 20 min of the warmup push, it is IN-APP ONLY (no extra lock push) — banner + center item.
-        try{var _wu=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45;var _pp=String(p.id).split('__');var _rr=(routines||[]).find(x=>String(x.id)===String(_pp[0]));var _um=(_rr&&_rr.wkUnlockMin!=null)?_rr.wkUnlockMin:30;if((_wu-_um)<=20)n.inAppOnly=true;}catch(_){n.inAppOnly=true;}
+        // Item 4: a card-unlock within 20 min of the warmup push is IN-APP ONLY (no extra lock push). Batch-3: a lead-up ASK
+        // keeps its push leg (R18 "push leg and in-app leg"); only an informational unlock stays in-app-only.
+        try{if(!p.ask){var _wu=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45;var _pp=String(p.id).split('__');var _rr=(routines||[]).find(x=>String(x.id)===String(_pp[0]));var _um=(_rr&&_rr.wkUnlockMin!=null)?_rr.wkUnlockMin:30;if((_wu-_um)<=20)n.inAppOnly=true;}}catch(_){if(!p.ask)n.inAppOnly=true;}
       }
       else if(/timetogo|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;n.quietBypass=true;}
+      else if(/^end$/.test(s)){n.moment='workout_end';n.level=2;n.quietBypass=true;}   // R16 workout end-of-event ask
       else if(/rescue/.test(s)){n.moment='rescue';n.level=2;n.priority=3;}
       else if(/eve/.test(s)){n.moment='evening_before';n.level=2;n.priority=2;}
       else if(/morn/.test(s)){n.moment='workout_morning';n.level=2;}
       else if(/half|pre|warm|30/.test(s)){n.moment='half_hour';n.level=2;n.quietBypass=true;}   // 'warmup' (45-min prep) -> half_hour moment
       else if(/review|weekly/.test(s)){n.moment='weekly_summary';n.level=1;n.priority=1;}
       else {n.level=n.level||1;}
+      if(/^(eve|morn|warmup|unlock)$/.test(s)){ try{ var _mb2=nfMinsBefore(n); p._minsBefore=_mb2; n.payload._minsBefore=_mb2; }catch(_){} }   // §4 workout lead-up "{t} · בעוד {n} דק'" (p is what nfJourneyText reads)
     } else if(p.type==='task'||p.type==='routine'){
       // Part3-3: each purpose keeps its own wording. followup = AFTER ("איך הלך?"); overdue = MISS ("פספסת");
       // morning = summary; otherwise distinguish AT-TIME vs BEFORE by the REAL minutes to the start.
