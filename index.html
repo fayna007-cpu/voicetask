@@ -2131,7 +2131,7 @@ if('serviceWorker' in navigator){
 // buildSmartPushBatch AND nfEnrich.
 function nfIsUserSet(payload){const p=payload||{};const s=p.stage||'';
   if(p.type==='task'||p.type==='routine')return !/overdue|morn/.test(s);   // meeting stages (headsup/early/primary/repeat/end) all inherit here
-  if(p.type==='workout')return /^(timetogo|repeat|primary|eve|morn|warmup|unlock|end)$/.test(s);   // Batch 3: every workout journey stage (lead-up + end) inherits userSet; only 'rescue' stays Alfred
+  if(p.type==='workout')return /^(timetogo|repeat|primary|eve|eveningBefore|morn|morning|warmup|unlock|end)$/.test(s);   // Batch 3: every workout journey stage (lead-up + end) inherits userSet; only 'rescue' stays Alfred
   return false;}
 
 // Quiet hours are fixed 22:00–08:00 local time. CRM bypasses the rule
@@ -3476,7 +3476,7 @@ function nfOpenConfirmCard(type,id,stage){
       var wp={type:'workout',id:id,stage:stage||'timetogo'};
       if(stage==='warmup')wp._minsBefore=NF_CFG.workoutWarmupBeforeMin; else if(stage==='unlock')wp._minsBefore=NF_CFG.workoutUnlockBeforeMin;   // §4 lead-up {n}
       var wjt=(typeof nfJourneyText==='function')?nfJourneyText(wp):null;
-      if(/^(eve|morn|warmup|unlock)$/.test(stage||'')){ actions=[mk('אני מתכונן','confirm',true),mk('נדחה','move'),mk('לא אתאמן','notdone')]; }   // §3 workout lead-up
+      if(/^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(stage||'')){ actions=[mk('אני מתכונן','confirm',true),mk('נדחה','move'),mk('לא אתאמן','notdone')]; }   // §3 workout lead-up (inline morn/eve + WkBrief morning/eveningBefore)
       else if(stage==='end'){ actions=[mk('התאמנתי','done',true),mk('לא התאמנתי','notdone'),mk('נדחה','move')]; }                                  // §3 workout end (R16)
       else { actions=[mk('להתחיל עכשיו','start',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא אתאמן','notdone')]; }                    // §3 workout T0/repeat
       if(wjt){ title=wjt.title; body=wjt.body; } else { title=wnm+' · זמן להתחיל'; body='לחץ כדי להתחיל את האימון'; }
@@ -6269,7 +6269,7 @@ function nfJourneyText(p){ try{ var nm=nfItemName(p)||'', st=p.stage||'';
     if(st==='timetogo')return {title:nm+' · זמן להתחיל', body:'לחץ כדי להתחיל את האימון'};  // §4 "workout T0"
     if(st==='repeat')return {title:'לא התחלת', body:nm+': להתחיל, לדחות או לבטל?'};         // §4 "workout repeat"
     if(st==='end')return {title:'האימון לא נרשם', body:'האם התאמנת?'};                      // §4 "workout end" (R16)
-    if(/^(eve|morn|warmup|unlock)$/.test(st))return {title:nm+' · בעוד '+(p._minsBefore||'')+" דק'", body:'מתכונן?'};  // §4 "workout lead-up ask"; {n} filled by nfEnrich
+    if(/^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(st))return {title:nm+' · בעוד '+(p._minsBefore||'')+" דק'", body:'מתכונן?'};  // §4 "workout lead-up ask"; {n} filled by nfEnrich
   } }catch(_){} return null; }
 function nfEnrich(n){
   try{ var p=n.payload||{};
@@ -6296,7 +6296,7 @@ function nfEnrich(n){
       else if(/half|pre|warm|30/.test(s)){n.moment='half_hour';n.level=2;n.quietBypass=true;}   // 'warmup' (45-min prep) -> half_hour moment
       else if(/review|weekly/.test(s)){n.moment='weekly_summary';n.level=1;n.priority=1;}
       else {n.level=n.level||1;}
-      if(/^(eve|morn|warmup|unlock)$/.test(s)){ try{ var _mb2=nfMinsBefore(n); p._minsBefore=_mb2; n.payload._minsBefore=_mb2; }catch(_){} }   // §4 workout lead-up "{t} · בעוד {n} דק'" (p is what nfJourneyText reads)
+      if(/^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(s)){ try{ var _mb2=nfMinsBefore(n); p._minsBefore=_mb2; n.payload._minsBefore=_mb2; }catch(_){} }   // §4 workout lead-up "{t} · בעוד {n} דק'" (p is what nfJourneyText reads)
     } else if(p.type==='task'||p.type==='routine'){
       // Part3-3: each purpose keeps its own wording. followup = AFTER ("איך הלך?"); overdue = MISS ("פספסת");
       // morning = summary; otherwise distinguish AT-TIME vs BEFORE by the REAL minutes to the start.

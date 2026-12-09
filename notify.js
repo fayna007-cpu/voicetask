@@ -507,12 +507,12 @@
     // Batch-3: a meeting (task flagged פגישה) carries p.meeting; its stages use MEETING labels (§3), NOT the plain-task ones.
     var jmeeting = p.type === 'task' && p.meeting && /^(headsup|early|primary|repeat|end)$/.test(p.stage || '');
     var jtask = p.type === 'task' && !p.meeting && /^(primary|followup)$/.test(p.stage || '');
-    var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|morn|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too
+    var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|eveningBefore|morn|morning|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too (WkBrief uses morning/eveningBefore; the inline emitter uses morn/eve)
     var jbefore = p.type === 'task' && !p.meeting && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
     var jroutine = p.type === 'routine' && /^(primary|followup)$/.test(p.stage || '');   // R28: routine ask -> confirm sheet (existing answers/functions)
     // the emitter marks informational (R22-confirmed pre-stage) with p.ask===false -> banner, not a sheet.
     var isAsk = (p.ask !== false);
-    var jwkLead = jwk && /^(eve|morn|warmup|unlock)$/.test(p.stage || '');
+    var jwkLead = jwk && /^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(p.stage || '');
     var ask = (jtask || (jwk && isAsk) || (jmeeting && isAsk)), jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
     var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
     var actions;
