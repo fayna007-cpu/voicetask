@@ -3550,13 +3550,13 @@ async function nfOpenStatus(){try{
   document.body.appendChild(ov);
   ov.querySelector('.nfs-close').onclick=()=>ov.remove();
   const perm=('Notification'in window)?Notification.permission:'—';
-  const sub=await nfSubState();
+  const sub=await nfSubState();const codeVer=(('caches'in window)?((await caches.keys()).find(k=>/^alfred-v\d+$/.test(k))):'')||'';
   const st=(typeof nfGetUploadStatus==='function')?nfGetUploadStatus():null;
   const next=await nfNextScheduled(5);
   const body=ov.querySelector('#nfsBody');if(!body)return;
   const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   body.innerHTML=
-    '<div class="nfs-card"><div class="nfs-k">הרשאה · מנוי</div><div class="nfs-v">'+esc(perm==='granted'?'הרשאה פעילה':'הרשאה: '+perm)+' · '+esc(sub)+'</div></div>'
+    '<div class="nfs-card"><div class="nfs-k">הרשאה · מנוי</div><div class="nfs-v">'+esc(perm==='granted'?'הרשאה פעילה':'הרשאה: '+perm)+' · '+esc(sub)+'</div><div class="nfs-k" style="margin-top:6px">גרסת קוד: '+esc(codeVer)+'</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">העלאה אחרונה</div><div class="nfs-v '+(st?(st.ok?'nfs-ok':'nfs-bad'):'')+'">'+(st?((st.ok?'✓ הצליחה ':'✕ נכשלה ')+_nfHHMM(st.at)+' · '+(st.count||0)+' פריטים'):'טרם בוצעה העלאה')+'</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">מתוכנן באפליקציה (לא אומת בשרת)</div>'+(next.length?next.map(n=>'<div class="nfs-row"><span>'+esc((window.Notify?Notify.strip(n.title||''):(n.title||'')).slice(0,32))+'</span><span>'+_nfHHMM(+new Date(n.fireAt))+'</span></div>').join(''):'<div class="nfs-v">אין התראות מתוזמנות</div>')+'</div>'
     +'<div class="nfs-card"><button type="button" class="nfs-btn" id="nfsTestBtn">שלח בדיקה עוד דקה</button><div class="nfs-result" id="nfsResult" aria-live="polite"></div></div>'
