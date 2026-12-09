@@ -372,21 +372,38 @@
       renderSheet(ev, resolve);
     });
   }
+  // R25 exceptions: during a live workout (not resting), while typing in an input, or while another modal/sheet is open ->
+  // the confirm card is NOT auto-opened as a sheet; a banner shows instead (the pending card follows later).
+  function nfSurfaceException() {
+    try {
+      if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting())) return true;
+      var ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')) return true;
+      if (document.querySelector('.nf-dim.on, .rsheet.on, .dp-modal.on, .routine-overlay.on, #nfbLooks, #nfStatus')) return true;   // another modal open
+    } catch (_) { }
+    return false;
+  }
   function renderSheet(ev, resolve) {
+    // R25: an ASK event under an exception -> banner only (not the sheet). Evaluated at SHOW time.
+    if (ev.ask && nfSurfaceException()) { banner(ev).then(function () { resolve && resolve(); }); return; }
     if (sheetOpen) { setTimeout(function () { renderSheet(ev, resolve); }, 800); return; }
     sheetOpen = true;
+    try { if (ev.ask && root.nfJourneyRecordShown && ev.entity) root.nfJourneyRecordShown(ev.type === 'workout' ? 'workout' : 'task', ev.entity.id, ev.stage || 't0', 'card'); } catch (_) { }   // R23: record the ask shown
     var f = ev.family; var dim = document.createElement('div'); dim.className = 'nf-dim'; dim.setAttribute('dir', 'rtl');
     var sh = document.createElement('div'); sh.className = 'nf-sheet nf-' + f;
     var head = '<div class="nf-sheet-handle"></div><div class="nf-sheet-head">' + orbEl(f).outerHTML + '<div class="nf-sheet-tt"><div class="nf-sheet-title">' + h(ev.title || '') + '</div><div class="nf-sheet-body">' + h(ev.body || '') + '</div></div></div>';
     var acts = ev.actions || [];
     var primary = acts.filter(function (a) { return a.primary; })[0] || acts[0];
-    var rest = acts.filter(function (a) { return a !== primary; }).slice(0, 2);
+    var rest = acts.filter(function (a) { return a !== primary; }).slice(0, 3);   // confirm card: up to 4 answers (primary + 3)
     var btns = '<button class="nf-sheet-pri" data-i="p">' + h(primary ? primary.label : 'אישור') + '</button>' + (rest.length ? '<div class="nf-sheet-row">' + rest.map(function (a, i) { return '<button class="nf-sheet-out" data-i="' + i + '">' + h(a.label) + '</button>'; }).join('') + '</div>' : '');
     sh.innerHTML = head + btns; dim.appendChild(sh); document.body.appendChild(dim);
     requestAnimationFrame(function () { dim.classList.add('on'); });
-    function done(a) { dim.classList.remove('on'); setTimeout(function () { try { dim.remove(); } catch (_) { } sheetOpen = false; resolve && resolve(); }, 260); try { a && a.action && a.action(ev); } catch (_) { } if (a && a.deep !== false) openDeep(ev, true); }
+    var answered = false;
+    function close() { dim.classList.remove('on'); setTimeout(function () { try { dim.remove(); } catch (_) { } sheetOpen = false; resolve && resolve(); }, 260); }
+    function done(a) { answered = true; close(); try { a && a.action && a.action(ev); } catch (_) { } if (a && a.deep !== false) openDeep(ev, true); }
     sh.querySelector('.nf-sheet-pri').onclick = function () { done(primary); };
     sh.querySelectorAll('.nf-sheet-out').forEach(function (b) { b.onclick = function () { done(rest[+b.getAttribute('data-i')]); }; });
+    // R25/R26: dismiss (tap the backdrop) without answering = unanswered -> close, leave the pending item; do NOT loop.
+    dim.addEventListener('click', function (e) { if (e.target === dim && !answered) close(); });
   }
 
   // ── slot 4: pinned strip (permission blocked / subscription expired) ──
@@ -419,6 +436,9 @@
       if (ev.type === 'workout' && root._v2RouteAction) { _v2RouteAction('open', 'workout', id != null ? id : 'insights'); return; }
       // task/routine snooze uses the existing postpone route; a plain open just focuses Home where the item lives
       if ((ev.type === 'task' || ev.type === 'routine') && ev.deepAction === 'snooze' && root._v2RouteAction) { _v2RouteAction('snooze', ev.type, id); return; }
+      // in-app parity (addendum): a TASK banner tap opens the confirm card for that exact occurrence (stage-aware),
+      // never a bare screen; the tap itself changes nothing (nfOpenConfirmCard only shows the card).
+      if (ev.type === 'task' && root.nfOpenConfirmCard) { root.nfOpenConfirmCard('task', id, ev.stage); return; }
       try { if (root.WkInbox && WkInbox.close) WkInbox.close(); } catch (_) { }
     } catch (_) { }
   }
@@ -489,15 +509,31 @@
     var label = LBL[moment] || '', decision = (moment === 'long_pause');
     var snooze = function (ev) { try { if (root._v2RouteAction) _v2RouteAction('snooze', p.type, p.id); } catch (_) { } };
     var done = function (ev) { try { if (root.nfComplete) root.nfComplete(p.type, p.id); } catch (_) { } };   // v70: "בוצע" funnels through the one completion path (markNotifDone/_swMarkDoneClient never existed -> was a no-op)
+    // R8/R9: a JOURNEY ask stage (task T0/follow-up, workout T0/repeat) opens the confirm card (§3 labels) -> nfJourneyAnswer.
+    // Batch-2 journey = PLAIN TASK (R14) + WORKOUT (R15). Routines (recurring, non-workout) keep their legacy banner — their
+    // own journey/confirm-card (task-style answers via toggleRoutineComplete) is Batch 3; routing a routine here would show
+    // §3 task answers whose "בוצע" calls nfComplete('task',rid__dt) and no-ops. So: task only.
+    var jtask = p.type === 'task' && /^(primary|followup)$/.test(p.stage || '');
+    var jwk = p.type === 'workout' && /^(timetogo|repeat)$/.test(p.stage || '');
+    var jbefore = p.type === 'task' && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
+    var ask = jtask || jwk, jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
+    var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
     var actions;
-    if (p.type === 'workout') {
+    if (ask && A) {
+      actions = jwk
+        ? [mk('להתחיל עכשיו', 'start', true, true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')]   // §3 workout T0/repeat
+        : [mk('בוצע', 'done', true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא בוצע', 'notdone')];                    // §3 task T0/repeat
+      decision = true;   // route to the confirm card (sheet); renderSheet falls back to a banner on the R25 exceptions
+    } else if (jbefore && A) {
+      actions = [mk('אני מטפל בזה', 'ack', true), mk('נדחה', 'move')];   // BC-1: informational banner shows the SAME buttons as its card (in-app parity); NOT an ask (banner, not sheet); tap opens the card
+    } else if (p.type === 'workout') {
       if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
       else actions = [{ label: 'התחל', primary: true, navigate: true }, { label: 'דחה ב-15 דק׳' }];
     } else {
       actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
     }
     var schedAt = +new Date(n.fireAt); if (isNaN(schedAt)) schedAt = null;   // carry the scheduled fire time so the show-once key tracks a snoozed/edited task or a workout moved the same day
-    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: undefined, decision: decision, entity: { id: p.id, label: label }, stage: p.stage, title: strip(n.title || (prefix + ' · ' + label)), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet, schedAt: schedAt };
+    return { id: n.id, type: p.type, moment: moment, level: n.level || 1, voice: voice, trigger: undefined, decision: decision, ask: ask, entity: { id: p.id, label: label }, stage: p.stage, title: strip(n.title || (prefix + ' · ' + label)), body: strip(n.body || n.title || ''), deepLink: p.type === 'workout' ? 'workout' : null, actions: actions, channels: ['lock'], priority: n.priority, userSet: !!n.userSet, schedAt: schedAt };
   }
   var _sched = {};
   function schedulerTick() {

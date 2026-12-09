@@ -1,4 +1,4 @@
-const V = 'alfred-v74';
+const V = 'alfred-v75';
 // deploy: journey push detection (4-min tolerance + nj routing) [v50]
 const STATIC = ['./manifest.json', './icon.svg', './hebrew-time.js', './routine-schedule.js', './workout-core.js', './workout.js', './wk-copy.js', './wk-coach.js', './wk-mascot.js', './wk-brief.js', './wk-insights.js', './wk-inbox.js', './workout-live.js', './notify.js', './heebo.woff2', './heebo-latin.woff2', './heebo-latin-ext.woff2', './frank-ruhl.woff2'];
 try { importScripts('./wk-inbox.js'); } catch (e) { }   // J9: the inbox store (WkInbox) is available in the SW too
@@ -280,7 +280,7 @@ self.addEventListener('notificationclick', e => {
     // would land at the domain root and 404. self.registration.scope always
     // points to the correct base regardless of hosting path.
     function _v2DeepLinkUrl(payload,act){
-      const qs=`?action=${encodeURIComponent(act)}&type=${encodeURIComponent(payload.type)}&id=${encodeURIComponent(payload.id)}`;
+      const qs=`?action=${encodeURIComponent(act)}&type=${encodeURIComponent(payload.type)}&id=${encodeURIComponent(payload.id)}&stage=${encodeURIComponent(payload.stage||'')}`;   // BC-1: carry the stage so the client opens the right confirm card
       try{return new URL(qs,self.registration.scope).href;}
       catch(_){return self.registration.scope+qs;}
     }
@@ -297,10 +297,16 @@ self.addEventListener('notificationclick', e => {
       return c;
     }
 
-    // v2 fallback for iOS / any browser without actions:
-    // Body-tap with no action opens the snooze deep link for that item.
-    // Explicit "snooze" action does the same.
-    const isSnooze=action==='snooze'||(!action&&v2&&payload&&payload.type&&payload.id!=null);
+    // BC-1: a BODY-TAP (iOS has no action buttons) opens the CONFIRM CARD ('open'), never the postpone screen.
+    // Only an EXPLICIT "snooze" action goes to the move picker. The tap itself changes nothing.
+    const isSnooze=action==='snooze';
+    const isBodyOpen=!action&&v2&&payload&&payload.type&&payload.id!=null;
+    if(isBodyOpen){
+      const dl={type:'VT_NOTIF_DEEP_LINK',action:'open',payload};
+      await _swStashDeepLink('open',payload);
+      if(cs.length)return _v2WarmDispatch(cs[0],dl);
+      return clients.openWindow(_v2DeepLinkUrl(payload,'open'));
+    }
     // Persist a pending deep-link in IDB before opening the window. iOS PWA
     // is known to sometimes re-navigate to the manifest's start_url on
     // cold-launch, discarding the query string we set. The client reads

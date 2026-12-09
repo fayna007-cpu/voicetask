@@ -1950,8 +1950,8 @@ async function notifV2BootSync(){
 // Central router — called from both the URL query handler (cold start) and
 // the postMessage listener (warm client). Idempotent enough to be safe on
 // either path.
-function _v2RouteAction(action,type,id){
-  console.log('[v2:route] action=',action,'type=',type,'id=',id);
+function _v2RouteAction(action,type,id,stage){
+  console.log('[v2:route] action=',action,'type=',type,'id=',id,'stage=',stage);
   if(!action||!type||id==null||id===''){console.warn('[v2:route] missing fields, aborting');return false;}
   if(action==='done'){try{nfComplete(type,id);}catch(e){console.error('[v2:route] done failed',e);}return true;}   // v70: push-click / deep-link "done" funnels through the one completion path
   if(action==='snooze'){
@@ -1968,6 +1968,10 @@ function _v2RouteAction(action,type,id){
     mppSpawnFromPayload({type,id});
     return true;
   }
+  // R12/BC-1: a TASK push/banner/center tap opens the confirm card for that exact occurrence (stage-aware: the
+  // informational before-reminder shows "אני מטפל בזה"/"נדחה"; at-time/follow-up show בוצע/בעוד 10 דק'/נדחה/לא בוצע).
+  // A missing/done task -> Home, no side effects. The tap itself never completes/postpones/changes anything.
+  if(action==='open'&&type==='task'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('task',id,stage); }catch(_){} return true; }
   // Workout (Session 1): any tap/action lands on the READY screen preloaded (never auto-starts a session).
   // "warm" focuses the warm-up; "mute" silences the rest of today. id = <routineId>__<dateStr>.
   if(type==='workout'){
@@ -1989,7 +1993,7 @@ async function notifV2HandleUrlAction(){
   try{
     // Path 1 — URL query params (works when the URL is preserved on launch)
     const p=new URLSearchParams(location.search||'');
-    let action=p.get('action'),type=p.get('type'),id=p.get('id');
+    let action=p.get('action'),type=p.get('type'),id=p.get('id'),stage=p.get('stage')||'';
     let source='url';
     console.log('[v2:handleUrl] search=',location.search,'action=',action,'type=',type,'id=',id);
 
@@ -1998,7 +2002,7 @@ async function notifV2HandleUrlAction(){
       try{
         const rec=await notifStateGet('meta:pendingDeepLink');
         if(rec&&rec.ts&&(Date.now()-rec.ts)<60000&&rec.payload){
-          action=rec.action;type=rec.payload.type;id=String(rec.payload.id);
+          action=rec.action;type=rec.payload.type;id=String(rec.payload.id);stage=rec.payload.stage||stage;
           source='idb';
           console.log('[v2:handleUrl] fell back to IDB pendingDeepLink');
         }
@@ -2011,7 +2015,7 @@ async function notifV2HandleUrlAction(){
       try{
         const rec=await notifStateGet('meta:lastPushArrival');
         if(rec&&rec.at&&(Date.now()-rec.at)<30000&&!rec.consumed&&rec.payload&&rec.payload.type&&rec.payload.id!=null){
-          action='snooze';type=rec.payload.type;id=String(rec.payload.id);
+          action='open';type=rec.payload.type;id=String(rec.payload.id);stage=rec.payload.stage||stage;   // BC-1: a body-tap heuristic opens the confirm card, never postpone
           source='lastArrival';
           console.log('[v2:handleUrl] fell back to lastPushArrival heuristic (age='+(Date.now()-rec.at)+'ms)');
           // Mark consumed so a second app-open in the same window doesn't re-fire.
@@ -2026,7 +2030,7 @@ async function notifV2HandleUrlAction(){
     try{await notifStateDelete('meta:pendingDeepLink');}catch(_){}
 
     console.log('[v2:handleUrl] routing (source='+source+')');
-    setTimeout(()=>{try{_v2RouteAction(action,type,id);}catch(e){console.error('[v2:handleUrl] route failed',e);}},0);
+    setTimeout(()=>{try{_v2RouteAction(action,type,id,stage);}catch(e){console.error('[v2:handleUrl] route failed',e);}},0);
   }catch(e){console.error('[v2:handleUrl] failed',e);}
 }
 
@@ -2084,7 +2088,7 @@ if('serviceWorker' in navigator){
     // and possibly client.navigate(), but the router runs regardless so the
     // picker opens even on browsers where navigate() is unavailable.
     if(m.type==='VT_NOTIF_DEEP_LINK'&&m.payload){
-      try{_v2RouteAction(m.action||'snooze',m.payload.type,m.payload.id);}catch(e){console.error('[notif v2] deep-link message route failed',e);}
+      try{_v2RouteAction(m.action||'open',m.payload.type,m.payload.id,m.payload.stage);}catch(e){console.error('[notif v2] deep-link message route failed',e);}   // BC-1: body-tap default is the confirm card, not snooze
       return;
     }
     if(m.type!=='VT_NOTIF_ACTION')return;
@@ -2116,7 +2120,14 @@ if('serviceWorker' in navigator){
 // (nfEnrich sets n.userSet=true in the same else-branch). A userSet event fires at the exact time on BOTH legs —
 // in-app AND push — even inside quiet hours and regardless of the daily cap. Quiet hours + the cap govern
 // Alfred-initiated notifications only (follow-ups, morning summaries, nudges, bills, workout journey, achievements).
-function nfIsUserSet(payload){const p=payload||{};return (p.type==='task'||p.type==='routine')&&!/followup|overdue|morn/.test(p.stage||'');}
+// R14/R15 condition 1: EVERY journey stage of a user-chosen occurrence inherits userSet (cap-exempt + quiet-exempt).
+// task/routine: T0 (primary) + follow-up inherit; overdue/morning are Alfred-initiated. workout: at-time + repeat inherit
+// (the planned workout is user-chosen); lead-up (unlock/warmup/eve/morn) + rescue stay Alfred. ONE function, used by
+// buildSmartPushBatch AND nfEnrich.
+function nfIsUserSet(payload){const p=payload||{};const s=p.stage||'';
+  if(p.type==='task'||p.type==='routine')return !/overdue|morn/.test(s);
+  if(p.type==='workout')return /^(timetogo|repeat|primary)$/.test(s);
+  return false;}
 
 // Quiet hours are fixed 22:00–08:00 local time. CRM bypasses the rule
 // (per spec — urgent items go through regardless).
@@ -2476,7 +2487,7 @@ function buildSmartPushBatch(windowMs){
   // to co-locate id-format knowledge with the code that produces it.
   function _derivePayloadFromId(id){
     if(!id)return null;
-    if(id.startsWith('task_'))return{type:'task',id:id.slice(5),stage:'primary'};
+    if(id.startsWith('task_'))return{type:'task',id:id.slice(5),stage:'before'};   // BC-1: the before-reminder is INFORMATIONAL (tap -> "אני מטפל בזה"/"נדחה"); nfEnrich still uses the real minutes-before for its push text
     if(id.startsWith('tmorning_'))return{type:'task',id:id.slice(9),stage:'morning'};
     if(id.startsWith('overdue_'))return{type:'task',id:id.slice(8),stage:'overdue'};
     if(id.startsWith('fup_task_'))return{type:'task',id:id.slice(9),stage:'followup'};
@@ -2560,21 +2571,23 @@ function buildSmartPushBatch(windowMs){
     queue('morning_'+ds,_ms.title,_ms.body,fire);
   });
   // Task reminders — per-task override OR global setting
-  const followupMins=s.tasks.followupMins||20;
+  const followupMins=(typeof NF_CFG!=='undefined'?NF_CFG.taskFollowupMin:30);   // R14/R21: task follow-up offset from the ONE config object (was s.tasks.followupMins)
   const followupEnabled=s.tasks.followupEnabled!==false;
-  tasks.filter(t=>!t.completed&&t.datetime).forEach(t=>{
+  // R8/R26: a task the user answered (done/notDone/moved) emits no further journey stages (done -> completed; notDone -> the only missed path).
+  tasks.filter(t=>!t.completed&&!t.notDone&&t.datetime&&!(typeof nfJourneyResolved==='function'&&nfJourneyResolved('task',t.id))).forEach(t=>{
+    const _reAsk=(typeof nfJourneyReAskMs==='function')?nfJourneyReAskMs('task',t.id):null;   // condition 3: "בעוד 10 דק'" -> T0 at +10, suppress the before/morning/standing-follow-up
     const mins=t.reminderMins!=null?t.reminderMins:s.tasks.reminderMins;
-    if(mins>0){
+    if(!_reAsk && mins>0){
       const taskTime=new Date(t.datetime);
       queue('task_'+t.id,'📌 '+t.text,'⏰ '+fmt(taskTime),new Date(taskTime-mins*60000));
     }
     // moment 16: EVERY timed task gets an AT-TIME event at its exact time (lock + banner, בוצע / דחה), mirroring routine "זה הזמן".
     // Separate from the optional before-reminder above (task_, mins>0) and the follow-up below. nfEnrich maps stage 'primary'
     // with ~0 minutes-before -> r_at_time + userSet (so it bypasses the cap, exactly like a user-set routine time).
-    { const taskTime=new Date(t.datetime);
-      queue('tat_'+t.id,'📌 '+t.text,fmt(taskTime),taskTime,{payload:{type:'task',id:String(t.id),stage:'primary'},actions:V2_DEFAULT_ACTIONS,requireInteraction:true}); }
+    { const taskTime=new Date(t.datetime); const t0=_reAsk?new Date(_reAsk):taskTime;
+      queue('tat_'+t.id,'📌 '+t.text,fmt(taskTime),t0,{payload:{type:'task',id:String(t.id),stage:'primary'},actions:V2_DEFAULT_ACTIONS,requireInteraction:true}); }
     // Morning alert for task (if enabled per-task)
-    if(t.morningAlert!==false){
+    if(!_reAsk && t.morningAlert!==false){
       const taskTime=new Date(t.datetime);
       const[mh,mm]=(s.tasks.morningTime||'08:00').split(':').map(Number);
       const morningFire=new Date(taskTime);morningFire.setHours(mh,mm,0,0);
@@ -2586,12 +2599,12 @@ function buildSmartPushBatch(windowMs){
         queue('tmorning_'+t.id,'📌 תזכורת: '+t.text,`${isToday?'היום':' מחר'} בשעה ${fmt(taskTime)} ⏰`,morningFire);
       }
     }
-    // Follow-up: ask if completed after the task time
-    if(followupEnabled){
+    // Follow-up (R14 +30): the standing repeat. Suppressed after a "בעוד 10 דק'" re-ask (condition 3 — one re-ask replaces it).
+    if(!_reAsk && followupEnabled){
       const taskTime=new Date(t.datetime);
       const fupAt=new Date(taskTime.getTime()+followupMins*60000);
       queue('fup_task_'+t.id,rndFup(),(t.text||'').slice(0,80)+' — בוצע?',fupAt,
-        {actions:FOLLOWUP_ACTIONS,payload:{type:'task',id:String(t.id),stage:'followup'},requireInteraction:true});   // item4: stage so nfEnrich routes to r_after ("איך הלך?"), not r_at_time
+        {actions:FOLLOWUP_ACTIONS,payload:{type:'task',id:String(t.id),stage:'followup'},requireInteraction:true});   // nfEnrich renders §4 "עדיין לא ענית"/"{t}: האם בוצע?"
     }
   });
   // Overdue alerts
@@ -2807,10 +2820,20 @@ function buildSmartPushBatch(windowMs){
   // by id, so when a lead-up/at-time was already produced this is a no-op; otherwise it supplies the at-time push from the
   // instance start + routine name alone (title + time are enough). Lead-up stages still come from the resolvable paths.
   try{
+    const _wkRepMin=(typeof NF_CFG!=='undefined'?NF_CFG.workoutRepeatMin:15);
     routines.filter(r=>r.enabled&&isWorkoutRoutine(r)).forEach(r=>{ const rid=r.id;
       (liveRoutineInstances(r)||[]).forEach(i=>{ const dt=i.dt;
         if(!dt||(r.completedDates||[]).includes(dt)||nfSessionDone(rid,dt))return;   // same completion guard as the journey (no at-time for a done instance)
-        queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(dt),{payload:{type:'workout',id:rid+'__'+dt,stage:'timetogo'}});
+        const occ=rid+'__'+dt;
+        if(typeof nfJourneyResolved==='function'&&nfJourneyResolved('workout',occ))return;   // R8/R26: answered (start/notdone/move) -> no more stages
+        const startMs=+new Date(dt);
+        const _reAsk=(typeof nfJourneyReAskMs==='function')?nfJourneyReAskMs('workout',occ):null;   // condition 3: re-ask the at-time at +10, suppress the standing repeat
+        const atMs=_reAsk||startMs;
+        // C8: if a resolved-journey at-time for this routine+instant is already in the batch, do NOT add a parallel one
+        const hasAtTime=batch.some(n=>/^wk_timetogo_/.test(n.id)&&String((n.payload&&n.payload.id)||'').indexOf(rid+'__')===0&&Math.abs(+new Date(n.fireAt)-atMs)<60000);
+        if(!hasAtTime) queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(atMs),{payload:{type:'workout',id:occ,stage:'timetogo'}});
+        // R15: T+15 workout repeat (a new stage). Suppressed after a re-ask (condition 3).
+        if(!_reAsk) queue('wk_repeat_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(startMs+_wkRepMin*60000),{payload:{type:'workout',id:occ,stage:'repeat'}});
       });
     });
   }catch(e){try{window.__nfErr={where:'wk-attime-guarantee',msg:e&&e.message,at:Date.now()};}catch(_){}}
@@ -3022,7 +3045,13 @@ function toggleNotifJourney(key){
   if(!items.length){panel.innerHTML='<div class="nj-item"><div class="nj-text" style="color:var(--muted)">אין התראות מתוכננות</div></div>';return;}
   const dayNames=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'];
   const now=new Date();
-  panel.innerHTML=items.map(n=>{
+  // R23: the "מסע" section — one line per ANSWERED stage (§4b), above the scheduled push timeline.
+  let jHtml='';
+  try{ const jType=isTask?'task':'workout'; let jLines=(typeof nfJourneyLines==='function')?nfJourneyLines(jType,id0):[];
+    if(!jLines.length){ const pl=(typeof nfPendingLabel==='function')?nfPendingLabel(jType,id0):''; if(pl)jLines=[pl]; }   // R11: unanswered past -> "ממתין לאישור" / "לא נענה"
+    if(jLines.length)jHtml='<div class="nj-journey">'+jLines.map(l=>'<div class="nj-item"><div class="nj-text">'+String(l)+'</div></div>').join('')+'</div>';
+  }catch(_){}
+  panel.innerHTML=jHtml+items.map(n=>{
     const shifted=!!(n.pushAt&&n.pushAt!==n.fireAt);     // Alfred event deferred out of quiet hours (userSet never shifts)
     const show=new Date(shifted?n.pushAt:n.fireAt);      // lock-screen fire time: exact for userSet, the shifted 08:00 for a deferred Alfred event
     const t=show.toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
@@ -3185,6 +3214,114 @@ function nfComplete(type,rawId){
   }catch(e){console.warn('[nf:complete]',e);return false;}
 }
 window.nfComplete=nfComplete;
+// ══════════════════ NOTIFICATION JOURNEY — Batch 2a backbone ══════════════════
+// R21: ONE config object for every journey offset (all clock times elsewhere derive from these).
+const NF_CFG={ taskFollowupMin:30, workoutRepeatMin:15, reAskMin:10, pendingStaleHours:48, morningClampLocal:'09:00' };
+window.NF_CFG=NF_CFG;
+// R13: journey definitions as DATA (one per type; no per-type code paths). T0 REUSES the existing at-time item
+// (tat_<id> / wk_timetogo_<rid>_<dt>); the task follow-up reuses fup_task_<id>; the workout repeat is a NEW stage.
+// No parallel items for the same moment (QUALITY BAR).
+const NF_JOURNEY={
+  task:{ type:'task', answers:['done','remind','move','notdone'],
+    stages:[ {key:'t0',item:'tat',offsetMin:0,ask:true}, {key:'followup',item:'fup_task',offsetMin:NF_CFG.taskFollowupMin,ask:true} ] },
+  workout:{ type:'workout', answers:['start','remind','move','notdone'],
+    stages:[ {key:'t0',item:'wk_timetogo',offsetMin:0,ask:true,deep:'workout'}, {key:'repeat',item:'wk_repeat',offsetMin:NF_CFG.workoutRepeatMin,ask:true,deep:'workout'} ] }
+};
+window.NF_JOURNEY=NF_JOURNEY;
+// R23: per-occurrence journey record. Separate store; NEVER touches stats or streak; no migration (missing record = empty).
+const NF_JOURNEY_KEY='vt_journey';
+function nfJourneyKey(type,id){ return (type==='task')?('task:'+id):('workout:'+String(id)); }   // id = taskId, or rid__dt for a workout occurrence
+function nfJourneyAll(){ try{ return JSON.parse(localStorage.getItem(NF_JOURNEY_KEY)||'{}')||{}; }catch(_){ return {}; } }
+function nfJourneyGet(type,id){ try{ return nfJourneyAll()[nfJourneyKey(type,id)]||null; }catch(_){ return null; } }   // null = empty record (R23)
+function nfJourneySave(all){ try{ localStorage.setItem(NF_JOURNEY_KEY,JSON.stringify(all)); }catch(_){} }
+function nfJourneyRecord(type,id,entry){ try{ var all=nfJourneyAll(),k=nfJourneyKey(type,id); var rec=all[k]||{type:type,id:String(id),stages:[]}; rec.stages.push(Object.assign({at:Date.now()},entry)); all[k]=rec; nfJourneySave(all); }catch(_){} }
+function nfJourneyRecordShown(type,id,stage,surface){ nfJourneyRecord(type,id,{kind:'shown',stage:stage,surface:surface,shownAt:Date.now()}); }
+function nfJourneyRecordAnswer(type,id,stage,answer,extra){ nfJourneyRecord(type,id,Object.assign({kind:'answer',stage:stage,answer:answer,answeredAt:Date.now()},extra||{})); }
+function nfJourneyLatestAnswer(type,id){ var r=nfJourneyGet(type,id); if(!r||!r.stages)return null; var a=r.stages.filter(function(s){return s.kind==='answer';}); return a.length?a[a.length-1]:null; }
+function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); return !!(a&&(a.answer==='done'||a.answer==='notdone'||a.answer==='start')); }   // terminal -> no more stages. NOTE: "move" is NOT terminal — the task's new time restarts the journey (R9), buildSmartPushBatch re-emits at the new T; the old legs were cancelled by the answer.
+function nfJourneyReAskMs(type,id){ var a=nfJourneyLatestAnswer(type,id); return (a&&a.answer==='remind')?((a.answeredAt||a.at)+NF_CFG.reAskMin*60000):null; }   // condition 3: when the last answer was "בעוד 10 דק'", the T0 moves to +10 and the standing repeat is suppressed
+window.nfJourneyReAskMs=nfJourneyReAskMs;
+window.nfJourneyGet=nfJourneyGet;window.nfJourneyResolved=nfJourneyResolved;window.nfJourneyRecordShown=nfJourneyRecordShown;
+// R24: the notification-center outcome chip for a center item — "ענית: {button label}" or "ממתין לאישור".
+function nfCenterChip(it){ try{
+  var id=String((it&&it.id)||'').split('@')[0], type=null, occ=null;
+  if(/^task_/.test(id)){ type='task'; occ=id.split('_')[1]; }
+  else if(/^(routine|workout)_/.test(id)){ type='workout'; var pr=id.split('_'); occ=pr[1]+'__'+(pr.slice(2).join('_')||''); }
+  if(!type)return '';
+  var a=nfJourneyLatestAnswer(type,occ); if(!a){ var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000; return (it&&it.ts&&(Date.now()-it.ts>staleMs))?'לא נענה':'ממתין לאישור'; }   // R11
+  var L=(type==='workout')?{start:'להתחיל עכשיו',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן'}:{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע'};
+  return 'ענית: '+(L[a.answer]||a.answer);
+}catch(_){return '';} }
+window.nfCenterChip=nfCenterChip;
+function _nfHHfromMs(ms){ try{ return new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}); }catch(_){ return ''; } }
+// §4b: journey-record lines for the card "מסע" section — EXACT spec texts. {hh}=answer time, {dt}=new date/time.
+function nfJourneyLines(type,id){
+  var rec=nfJourneyGet(type,id); if(!rec||!rec.stages) return [];
+  var out=[];
+  rec.stages.filter(function(s){return s.kind==='answer';}).forEach(function(s){
+    var hh=_nfHHfromMs(s.answeredAt||s.at), dt=s.moveTo?new Date(s.moveTo).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+    var L={ done:'סימנת בוצע · '+hh, notdone:'סימנת לא בוצע · '+hh, remind:'ביקשת תזכורת חוזרת · '+hh, move:'דחית ל-'+dt+' · '+hh,
+            ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh };   // BC-1 ack line
+    var key=(type==='workout'&&s.answer==='notdone')?'wk_notdone':s.answer;
+    if(L[key])out.push(L[key]);
+  });
+  return out;
+}
+window.nfJourneyLines=nfJourneyLines;
+// cancel every push/in-app leg of an occurrence (R8 "cancel obsolete legs"); optional keepT0 for the re-ask.
+function nfJourneyStageIds(type,id,keepT0){
+  var ids;
+  if(type==='task') ids=['tat_'+id,'fup_task_'+id,'task_'+id,'tmorning_'+id,'overdue_'+id];
+  else { var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__'); ids=['wk_timetogo_'+rid+'_'+dt,'wk_repeat_'+rid+'_'+dt,'wk_unlock_'+rid+'_'+dt,'wk_warmup_'+rid+'_'+dt,'wk_rescue_'+rid+'_'+dt]; }
+  if(keepT0) ids=ids.filter(function(x){ return !/^tat_|^wk_timetogo_/.test(x); });
+  return ids;
+}
+function nfCancelOccurrence(type,id,keepT0){ try{ nfJourneyStageIds(type,id,keepT0).forEach(function(sid){ try{ if(window.Notify&&Notify.cancelPush)Notify.cancelPush(sid); }catch(_){} }); }catch(_){} }
+// R8: THE one answer function for every leg/stage. Identical state update + journey record + cancel the obsolete legs.
+function nfJourneyAnswer(type,id,answer,opts){
+  opts=opts||{}; var stage=opts.stage||'t0';
+  try{
+    if(type==='task'){
+      if(answer==='done'){ nfComplete('task',id); nfJourneyRecordAnswer('task',id,stage,'done'); nfCancelOccurrence('task',id); }
+      else if(answer==='notdone'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(t){ t.notDone=true; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'notdone'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // the ONLY path to "missed" (explicit)
+      else if(answer==='ack'){ nfJourneyRecordAnswer('task',id,stage,'ack'); }   // BC-1: "אני מטפל בזה" — acknowledge only; NOT terminal (later stages still follow), does NOT complete/cancel
+      else if(answer==='remind'){ nfJourneyRecordAnswer('task',id,stage,'remind'); nfCancelOccurrence('task',id,true); if(typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs('re-ask'); }   // condition 3: ONE re-ask at +10 (buildSmartPushBatch emits T0 at re-ask time, suppresses the standing follow-up)
+      else if(answer==='move'){ nfJourneyRecordAnswer('task',id,stage,'move'); nfCancelOccurrence('task',id); try{ openPostpone('task',id); }catch(_){} }   // occurrence-keyed restart: old legs cancelled; the move save reschedules a fresh journey
+      return true;
+    }
+    var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__');
+    if(answer==='start'){ nfJourneyRecordAnswer('workout',id,stage,'start'); nfCancelOccurrence('workout',id); try{ if(window.WorkoutHome&&WorkoutHome.openFromNotif)WorkoutHome.openFromNotif(rid,dt,'start'); else if(window._v2RouteAction)_v2RouteAction('open','workout',id); }catch(_){} }   // deep link to the start screen; completion ONLY by a saved session (R9)
+    else if(answer==='notdone'){ nfJourneyRecordAnswer('workout',id,stage,'notdone'); nfCancelOccurrence('workout',id); }
+    else if(answer==='remind'){ nfJourneyRecordAnswer('workout',id,stage,'remind'); nfCancelOccurrence('workout',id,true); if(typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs('re-ask'); }   // condition 3: ONE re-ask at +10, suppress the standing repeat
+    else if(answer==='move'){ nfJourneyRecordAnswer('workout',id,stage,'move'); nfCancelOccurrence('workout',id); try{ openPostpone('routine',rid,dt); }catch(_){} }
+    return true;
+  }catch(e){ console.warn('[nf:answer]',e); return false; }
+}
+window.nfJourneyAnswer=nfJourneyAnswer;
+// R12: open the confirm card (sheet) for an occurrence from a deep link. Missing/done -> false (caller falls back to Home).
+function nfOpenConfirmCard(type,id,stage){
+  try{
+    if(!(window.Notify&&Notify.sheet&&window.nfJourneyAnswer))return false;
+    var nm='';
+    if(type==='task'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(!t||t.completed||t.notDone)return false; nm=t.text||''; }
+    var A=window.nfJourneyAnswer, mk=function(l,a,pri){return {label:l,primary:!!pri,deep:false,action:function(){A(type,id,a,{stage:stage||'t0',surface:'card'});}};};
+    var actions, title, body;
+    if(type==='task'&&stage==='before'){   // BC-1: informational pre-reminder card — acknowledge (does NOT complete) or move
+      actions=[mk('אני מטפל בזה','ack',true),mk('נדחה','move')];
+      title=nm; body='תזכורת מוקדמת';
+    } else if(type==='workout'){
+      actions=[mk('להתחיל עכשיו','start',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא אתאמן','notdone')];
+      title=nm+' · זמן להתחיל'; body='לחץ כדי להתחיל את האימון';
+    } else {
+      actions=[mk('בוצע','done',true),mk("בעוד 10 דק'",'remind'),mk('נדחה','move'),mk('לא בוצע','notdone')];
+      var _past=(type==='task')&&t&&t.datetime&&(+new Date(t.datetime)<Date.now());   // R10/§4 pending card: a past, unanswered task opened later
+      title=_past?('לא אישרת: '+nm):(nm+' · עכשיו'); body=_past?'האם זה קרה?':'האם בוצע?';
+    }
+    Notify.sheet({type:type,ask:true,decision:true,entity:{id:id},stage:stage||'primary',family:(type==='workout')?'gold':'lav',title:title,body:body,actions:actions});
+    return true;
+  }catch(_){return false;}
+}
+window.nfOpenConfirmCard=nfOpenConfirmCard;
 // v70 (symptom A): on load, backfill completedDates from completed SESSIONS whose planned-instance link failed. Last 14
 // days, idempotent (only adds a missing date), non-destructive (never touches session data). For each reconciled
 // occurrence: resolve stale missed center/ledger rows, and (via reschedule) cancel its scheduled missed push. Logged to
@@ -3210,21 +3347,32 @@ function nfReconcileCompletions(){
   }catch(e){console.warn('[nf:reconcile]',e);return [];}
 }
 window.nfReconcileCompletions=nfReconcileCompletions;
+// R11 (rewritten): a past, unanswered, uncompleted timed occurrence is NEVER "הוחמצה". It is PENDING ("ממתין לאישור"),
+// stays visible and actionable until the user resolves it; after 48h it reads "לא נענה" (still shown, NOT counted as missed,
+// stats/streak untouched). The ONLY "missed" is an EXPLICIT answer (t.notDone / workout "לא אתאמן"). Catch-up on open:
+// the most-recent unanswered past TASK opens its confirm card immediately (once per app session).
 function nfMissedScan(){
   if(!(window.Notify&&Notify.enabled())||document.hidden)return;
-  if(!nfMomentEnabled('missed'))return;
-  var now=Date.now(), recent=[], backlog=[];
-  function add(o,end){ if(now-end<=2*86400000)recent.push(o); else backlog.push(o); }
-  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed||nfSessionDone(inst.routineId,inst.dateStr))return; var end=+new Date(inst.datetime)+((inst.duration||60)*60000);   // v70 guard: a completed session (link may have failed) is never "missed"
-    if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return; var r=routines.find(function(x){return String(x.id)===String(inst.routineId);});
-    add({kind:(r&&r.kind==='workout')?'workout':'routine',routineId:inst.routineId,dateStr:inst.dateStr,text:inst.text,datetime:+new Date(inst.datetime),duration:inst.duration},end); }); }catch(_){}
-  try{ (tasks||[]).forEach(function(t){ if(t.completed||t.skipped||!t.datetime)return; var end=+new Date(t.datetime); if(end>=now||now-end<30*60000||now-end>MISSED_KEEP_MS)return;
-    add({kind:'task',routineId:t.id,dateStr:t.datetime,text:t.text,datetime:+new Date(t.datetime)},end); }); }catch(_){}
-  recent.sort(function(a,b){return b.datetime-a.datetime;});
-  if(recent.length)nfMissedSheet(recent);     // A4: ONE sheet for all recent
-  if(backlog.length)nfMissedBacklog(backlog); // A5: one backlog line
+  var now=Date.now(), pending=[];
+  var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000;
+  try{ getRoutineInstances().forEach(function(inst){ if(inst.completed||nfSessionDone(inst.routineId,inst.dateStr))return;
+    var r=routines.find(function(x){return String(x.id)===String(inst.routineId);}); var isWk=!!(r&&r.kind==='workout'); var occ=inst.routineId+'__'+inst.dateStr;
+    if(nfJourneyResolved(isWk?'workout':'task',isWk?occ:inst.routineId))return;   // answered -> not pending
+    var start=+new Date(inst.datetime); if(start>=now||now-start<30*60000||now-start>MISSED_KEEP_MS)return;
+    pending.push({type:isWk?'workout':'routine',id:isWk?occ:inst.routineId,at:start,text:inst.text,label:(now-start>staleMs)?'לא נענה':'ממתין לאישור'}); }); }catch(_){}
+  try{ (tasks||[]).forEach(function(t){ if(t.completed||t.skipped||t.notDone||!t.datetime)return; if(nfJourneyResolved('task',t.id))return;
+    var start=+new Date(t.datetime); if(start>=now||now-start<30*60000||now-start>MISSED_KEEP_MS)return;
+    pending.push({type:'task',id:t.id,at:start,text:t.text,label:(now-start>staleMs)?'לא נענה':'ממתין לאישור'}); }); }catch(_){}
+  pending.sort(function(a,b){return b.at-a.at;});
+  window.__nfPending=pending;   // the card "מסע" line + center chip read this for "ממתין לאישור" / "לא נענה"
+  // catch-up on open (R11): the most recent unanswered past TASK gets its confirm card immediately, once per session.
+  try{ if(!window.__nfCatchupDone){ var t0=pending.filter(function(p){return p.type==='task'&&p.label==='ממתין לאישור';})[0];
+    if(t0&&typeof nfOpenConfirmCard==='function'){ window.__nfCatchupDone=1; nfOpenConfirmCard('task',t0.id); } } }catch(_){}
 }
 window.nfMissedScan=nfMissedScan;
+// the pending "ממתין לאישור" / "לא נענה" label for an occurrence, if it is currently a pending (unanswered, past) item.
+function nfPendingLabel(type,id){ try{ var P=window.__nfPending||[]; for(var i=0;i<P.length;i++){ if(P[i].type===type&&String(P[i].id)===String(id))return P[i].label; } }catch(_){} return ''; }
+window.nfPendingLabel=nfPendingLabel;
 // ── R2: on-device self-test. Each example runs the REAL pipeline: client -> worker /send-now -> lock-screen push ->
 // SW shows it + writes the center item (correct category) + the ledger row; if the app is open, the in-app banner/sheet
 // also shows (deduped by eventId). No local mock. "בדיקת כל הצינור" fires the sequence 20s apart.
@@ -4550,7 +4698,8 @@ function renderTaskCard(task){
   const extraBtn=detectIntent(task.text)==='call'?`<button class="act call-btn" onclick="phoneAction(${task.id})">${ICO.phone}<\/button>`:'';
   return `<div class="card${task.completed?' done':isOverdue?' overdue':''}${task.important?' important':''}" style="--cc:${cat.c}">
   ${task.important?'<button class="important-marker on" onclick="toggleTaskImportant('+task.id+')" title="הסר סימון חשוב">!</button>':'<button class="important-marker" onclick="toggleTaskImportant('+task.id+')" title="סמן כחשוב">!</button>'}
-  ${isOverdue?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
+  ${isOverdue&&!task.notDone?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
+  ${task.notDone?'<div class="overdue-label">סימנת לא בוצע<\/div>':''}
   <div class="card-row">
     <div class="card-main">
       <div class="task-txt">${esc(task.text)}</div>
@@ -5918,6 +6067,16 @@ function nfFact(n){   // ONE emoji-free data fact for the S8 body, from the live
   return strip(n.body||n.title||'');
 }
 function nfMinsBefore(n){ try{ var ev=nfEventMs(n.payload||{}),fa=+new Date(n.fireAt); if(ev&&ev>fa)return Math.round((ev-fa)/60000); }catch(_){} return 0; }   // real minutes to the event start
+// §4 EXACT texts for the journey ASK stages ({t}=item name). Verbatim — no "prefix · " wrapper. null = not a journey ask stage.
+function nfJourneyText(p){ try{ var nm=nfItemName(p)||'', st=p.stage||'';
+  if(p.type==='task'||p.type==='routine'){
+    if(st==='primary')return {title:nm+' · עכשיו', body:'האם בוצע?'};             // §4 "T0 plain task"
+    if(st==='followup')return {title:'עדיין לא ענית', body:nm+': האם בוצע?'};     // §4 "follow-up / repeat (plain task)"
+  }
+  if(p.type==='workout'){
+    if(st==='timetogo')return {title:nm+' · זמן להתחיל', body:'לחץ כדי להתחיל את האימון'};  // §4 "workout T0"
+    if(st==='repeat')return {title:'לא התחלת', body:nm+': להתחיל, לדחות או לבטל?'};         // §4 "workout repeat"
+  } }catch(_){} return null; }
 function nfEnrich(n){
   try{ var p=n.payload||{};
     if(!p.type){   // 2a: no-payload producers (built inside buildSmartPushBatch, which must not be edited) get S8'd HERE — no emoji, "אלפרד ·"
@@ -5927,8 +6086,9 @@ function nfEnrich(n){
     var s=p.stage||''; n.channelLock=true;
     var _sa=+new Date(n.fireAt); var _eid=isNaN(_sa)?n.id:(n.id+'@'+_sa);   // occurrence id (id@schedAt) so the SW writes the SAME ledger row the client reads (occId); a snooze/move = a new occurrence/row
     n.payload=Object.assign({},p,{eventId:_eid,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
-    if(p.type==='workout'){ n.alfred=true;
-      if(s==='restEnd'){n.moment='rest_end';n.level=1;}
+    if(p.type==='workout'){ n.alfred=true; n.userSet=nfIsUserSet(p);   // condition 1: at-time + repeat inherit userSet (cap/quiet exempt)
+      if(/^repeat$/.test(s)){n.moment='wk_repeat';n.level=3;n.quietBypass=true;}   // R15: T+15 workout repeat
+      else if(s==='restEnd'){n.moment='rest_end';n.level=1;}
       else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;
         // Item 4: if the card-unlock is within 20 min of the warmup push, it is IN-APP ONLY (no extra lock push) — banner + center item.
         try{var _wu=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45;var _pp=String(p.id).split('__');var _rr=(routines||[]).find(x=>String(x.id)===String(_pp[0]));var _um=(_rr&&_rr.wkUnlockMin!=null)?_rr.wkUnlockMin:30;if((_wu-_um)<=20)n.inAppOnly=true;}catch(_){n.inAppOnly=true;}
@@ -5953,9 +6113,12 @@ function nfEnrich(n){
         else {n.moment='r_at_time';n.level=3;} }                            // fires at the start -> "זה הזמן"
     } else if(p.type==='bill'){ n.alfred=true; n.moment=n.moment||'bill'; n.level=n.level||2; }
     n.payload.moment=n.moment;
+    // §4 journey ASK stages render the EXACT spec title/body (verbatim, no "prefix · " wrapper) — char-for-char.
+    var _jt=(typeof nfJourneyText==='function')?nfJourneyText(p):null;
+    if(_jt){ n.title=_jt.title; n.body=_jt.body; }
     // THE single S8 formatter. Title ALWAYS from the label map (C2: no raw key can ship). Body: keep wk-copy's rich
     // workout fact ("משיכה בכבל · 62.5 ק״ג × 9"); rebuild routine/task/bill from live data so old notifCtx text never ships.
-    if(window.Notify&&Notify.s8&&n.moment){
+    else if(window.Notify&&Notify.s8&&n.moment){
       var voice=(p.type==='workout')?'coach':'assistant';
       var lbl=nfS8Label(n.moment);
       if(n.moment==='half_hour'||n.moment==='r_before_time'){ var mins=nfMinsBefore(n); if(mins>0)lbl='בעוד '+mins+' דקות'; }   // C1
