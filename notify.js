@@ -510,16 +510,22 @@
     var snooze = function (ev) { try { if (root._v2RouteAction) _v2RouteAction('snooze', p.type, p.id); } catch (_) { } };
     var done = function (ev) { try { if (root.nfComplete) root.nfComplete(p.type, p.id); } catch (_) { } };   // v70: "בוצע" funnels through the one completion path (markNotifDone/_swMarkDoneClient never existed -> was a no-op)
     // R8/R9: a JOURNEY ask stage (task T0/follow-up, workout T0/repeat) opens the confirm card (§3 labels) -> nfJourneyAnswer.
-    var jtask = (p.type === 'task' || p.type === 'routine') && /^(primary|followup)$/.test(p.stage || '');
+    // Batch-2 journey = PLAIN TASK (R14) + WORKOUT (R15). Routines (recurring, non-workout) keep their legacy banner — their
+    // own journey/confirm-card (task-style answers via toggleRoutineComplete) is Batch 3; routing a routine here would show
+    // §3 task answers whose "בוצע" calls nfComplete('task',rid__dt) and no-ops. So: task only.
+    var jtask = p.type === 'task' && /^(primary|followup)$/.test(p.stage || '');
     var jwk = p.type === 'workout' && /^(timetogo|repeat)$/.test(p.stage || '');
+    var jbefore = p.type === 'task' && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
     var ask = jtask || jwk, jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
+    var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
     var actions;
     if (ask && A) {
-      var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
       actions = jwk
         ? [mk('להתחיל עכשיו', 'start', true, true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')]   // §3 workout T0/repeat
         : [mk('בוצע', 'done', true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא בוצע', 'notdone')];                    // §3 task T0/repeat
       decision = true;   // route to the confirm card (sheet); renderSheet falls back to a banner on the R25 exceptions
+    } else if (jbefore && A) {
+      actions = [mk('אני מטפל בזה', 'ack', true), mk('נדחה', 'move')];   // BC-1: informational banner shows the SAME buttons as its card (in-app parity); NOT an ask (banner, not sheet); tap opens the card
     } else if (p.type === 'workout') {
       if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
       else actions = [{ label: 'התחל', primary: true, navigate: true }, { label: 'דחה ב-15 דק׳' }];
