@@ -2491,6 +2491,12 @@ function buildSmartPushBatch(windowMs){
     if(id.startsWith('tmorning_'))return{type:'task',id:id.slice(9),stage:'morning'};
     if(id.startsWith('overdue_'))return{type:'task',id:id.slice(8),stage:'overdue'};
     if(id.startsWith('fup_task_'))return{type:'task',id:id.slice(9),stage:'followup'};
+    // Batch-3 meeting stages (R18/BC-1). meeting-ness is resolved from the task at card time; the id only carries the stage.
+    if(id.startsWith('mhead_'))return{type:'task',id:id.slice(6),stage:'headsup',meeting:true};
+    if(id.startsWith('mearly_'))return{type:'task',id:id.slice(7),stage:'early',meeting:true};
+    if(id.startsWith('mrepeat_'))return{type:'task',id:id.slice(8),stage:'repeat',meeting:true};
+    if(id.startsWith('mend_'))return{type:'task',id:id.slice(5),stage:'end',meeting:true};
+    if(id.startsWith('tat_'))return{type:'task',id:id.slice(4),stage:'primary'};   // the at-time T0 (plain task OR meeting; nfOpenConfirmCard reads t.meeting)
     if(id.startsWith('fup_r_')){
       const rest=id.slice(6);const us=rest.indexOf('_');
       if(us<0)return null;
@@ -2575,6 +2581,15 @@ function buildSmartPushBatch(windowMs){
   const followupEnabled=s.tasks.followupEnabled!==false;
   // R8/R26: a task the user answered (done/notDone/moved) emits no further journey stages (done -> completed; notDone -> the only missed path).
   tasks.filter(t=>!t.completed&&!t.notDone&&t.datetime&&!(typeof nfJourneyResolved==='function'&&nfJourneyResolved('task',t.id))).forEach(t=>{
+    // R18: a task flagged פגישה runs the MEETING journey (heads-up/early/T0/repeat/end) via the ONE generic emitter —
+    // NOT the plain-task before/morning/follow-up. T0 reuses tat_<id> (no parallel item). R19/R22/re-ask handled inside.
+    if(t.meeting && typeof nfEmitJourney==='function'){
+      const _dur=(t.durationMin!=null?t.durationMin:NF_CFG.meetingDefaultDurationMin);
+      nfEmitJourney('meeting',t.id,+new Date(t.datetime),{name:t.text||'',durationMin:_dur,nowMs:+now}).forEach(leg=>{
+        queue(leg.id,leg.title,leg.body,new Date(leg.whenMs),{payload:leg.payload,actions:V2_DEFAULT_ACTIONS,requireInteraction:!!leg.ask});
+      });
+      return;
+    }
     const _reAsk=(typeof nfJourneyReAskMs==='function')?nfJourneyReAskMs('task',t.id):null;   // condition 3: "בעוד 10 דק'" -> T0 at +10, suppress the before/morning/standing-follow-up
     const mins=t.reminderMins!=null?t.reminderMins:s.tasks.reminderMins;
     if(!_reAsk && mins>0){
@@ -3216,16 +3231,52 @@ function nfComplete(type,rawId){
 window.nfComplete=nfComplete;
 // ══════════════════ NOTIFICATION JOURNEY — Batch 2a backbone ══════════════════
 // R21: ONE config object for every journey offset (all clock times elsewhere derive from these).
-const NF_CFG={ taskFollowupMin:30, workoutRepeatMin:15, reAskMin:10, pendingStaleHours:48, morningClampLocal:'09:00' };
+const NF_CFG={ taskFollowupMin:30, workoutRepeatMin:15, reAskMin:10, pendingStaleHours:48, morningClampLocal:'09:00',
+  // R21 (complete): EVERY journey offset lives here. Minutes unless noted. B5 (user-configurable times) stays out of scope;
+  // these are the defaults the one config object is "kept ready" with.
+  meetingHeadsUpBeforeMin:180,          // R18: heads-up at T-3h …
+  meetingHeadsUpClampLocal:'09:00',     // … clamped to not earlier than 09:00 local …
+  meetingHeadsUpSkipIfAfterBeforeMin:60,// … and skipped entirely if the clamped time would be later than T-60m.
+  meetingEarlyBeforeMin:30,             // R18: early confirm at T-30.
+  meetingRepeatMin:15,                  // R18: repeat at T+15 if unanswered.
+  meetingDefaultDurationMin:60,         // R17/R18: default duration -> end at T+duration.
+  workoutWarmupBeforeMin:45,            // workout lead-up "warmup/prep" default (user pref wkWarmup overrides).
+  workoutUnlockBeforeMin:30,            // workout lead-up "unlock/card" default (user pref wkUnlockMin overrides).
+  workoutEndDefaultDurationMin:60       // R16: workout end-of-event default duration.
+};
 window.NF_CFG=NF_CFG;
 // R13: journey definitions as DATA (one per type; no per-type code paths). T0 REUSES the existing at-time item
 // (tat_<id> / wk_timetogo_<rid>_<dt>); the task follow-up reuses fup_task_<id>; the workout repeat is a NEW stage.
 // No parallel items for the same moment (QUALITY BAR).
+// R13 (complete): ONE data definition per journey type. Every stage is a row here; the generic emitter nfEmitJourney()
+// and the generic card/answer/enrich paths read these rows — no per-type stage logic scattered in code.
+//   item   = push-id prefix (reused existing items: tat_<id>, wk_timetogo_… ; never a parallel item for the same moment)
+//   stage  = payload.stage (what nfEnrich/nfOpenConfirmCard/batchToEvent key on)
+//   ask    = response-required (sheet + confirm card) vs informational (banner)
+//   off    = {beforeMin|afterMin|at:'start'} offset from the occurrence time T (and its end for afterMin)
+//   confirmable = a pre-event ask that satisfies R22 "one confirmation is enough" (becomes informational once confirmed)
+//   clamp/skip  = heads-up only (R18): clamp not-earlier-than local, skip if later than T-before
 const NF_JOURNEY={
   task:{ type:'task', answers:['done','remind','move','notdone'],
-    stages:[ {key:'t0',item:'tat',offsetMin:0,ask:true}, {key:'followup',item:'fup_task',offsetMin:NF_CFG.taskFollowupMin,ask:true} ] },
+    stages:[ {key:'t0',item:'tat',stage:'primary',off:{at:'start'},ask:true}, {key:'followup',item:'fup_task',stage:'followup',off:{afterMin:NF_CFG.taskFollowupMin},ask:true} ] },
   workout:{ type:'workout', answers:['start','remind','move','notdone'],
-    stages:[ {key:'t0',item:'wk_timetogo',offsetMin:0,ask:true,deep:'workout'}, {key:'repeat',item:'wk_repeat',offsetMin:NF_CFG.workoutRepeatMin,ask:true,deep:'workout'} ] }
+    stages:[
+      {key:'eveningBefore',item:'wk_eveningBefore',stage:'eve',off:{eveningBefore:true},ask:true,confirmable:true,deep:'workout'},
+      {key:'morning',item:'wk_morning',stage:'morn',off:{morningOf:true},ask:true,confirmable:true,deep:'workout'},
+      {key:'warmup',item:'wk_warmup',stage:'warmup',off:{beforeMin:NF_CFG.workoutWarmupBeforeMin},ask:true,confirmable:true,deep:'workout'},
+      {key:'unlock',item:'wk_unlock',stage:'unlock',off:{beforeMin:NF_CFG.workoutUnlockBeforeMin},ask:true,confirmable:true,deep:'workout'},
+      {key:'t0',item:'wk_timetogo',stage:'timetogo',off:{at:'start'},ask:true,deep:'workout'},
+      {key:'repeat',item:'wk_repeat',stage:'repeat',off:{afterMin:NF_CFG.workoutRepeatMin},ask:true,deep:'workout'},
+      {key:'end',item:'wk_end',stage:'end',off:{afterMin:NF_CFG.workoutEndDefaultDurationMin,fromDuration:true},ask:true,deep:'workout'} ] },
+  // R18 meeting journey (a task with t.meeting). T0 REUSES tat_<id> (QUALITY BAR: no parallel at-time item); the task's
+  // meeting flag selects meeting labels/texts at render time, so meeting-ness is always resolved from the task, not the id.
+  meeting:{ type:'task', meeting:true, answers:['confirm','move','cancel','arrived','onway','notarrived'],
+    stages:[
+      {key:'headsup',item:'mhead',stage:'headsup',off:{beforeMin:NF_CFG.meetingHeadsUpBeforeMin,clampLocal:NF_CFG.meetingHeadsUpClampLocal,skipIfAfterBeforeMin:NF_CFG.meetingHeadsUpSkipIfAfterBeforeMin},ask:true,confirmable:true},
+      {key:'early',item:'mearly',stage:'early',off:{beforeMin:NF_CFG.meetingEarlyBeforeMin},ask:true,confirmable:true},
+      {key:'t0',item:'tat',stage:'primary',off:{at:'start'},ask:true},
+      {key:'repeat',item:'mrepeat',stage:'repeat',off:{afterMin:NF_CFG.meetingRepeatMin},ask:true},
+      {key:'end',item:'mend',stage:'end',off:{afterMin:NF_CFG.meetingDefaultDurationMin,fromDuration:true},ask:true} ] }
 };
 window.NF_JOURNEY=NF_JOURNEY;
 // R23: per-occurrence journey record. Separate store; NEVER touches stats or streak; no migration (missing record = empty).
@@ -3238,18 +3289,70 @@ function nfJourneyRecord(type,id,entry){ try{ var all=nfJourneyAll(),k=nfJourney
 function nfJourneyRecordShown(type,id,stage,surface){ nfJourneyRecord(type,id,{kind:'shown',stage:stage,surface:surface,shownAt:Date.now()}); }
 function nfJourneyRecordAnswer(type,id,stage,answer,extra){ nfJourneyRecord(type,id,Object.assign({kind:'answer',stage:stage,answer:answer,answeredAt:Date.now()},extra||{})); }
 function nfJourneyLatestAnswer(type,id){ var r=nfJourneyGet(type,id); if(!r||!r.stages)return null; var a=r.stages.filter(function(s){return s.kind==='answer';}); return a.length?a[a.length-1]:null; }
-function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); return !!(a&&(a.answer==='done'||a.answer==='notdone'||a.answer==='start')); }   // terminal -> no more stages. NOTE: "move" is NOT terminal — the task's new time restarts the journey (R9), buildSmartPushBatch re-emits at the new T; the old legs were cancelled by the answer.
-function nfJourneyReAskMs(type,id){ var a=nfJourneyLatestAnswer(type,id); return (a&&a.answer==='remind')?((a.answeredAt||a.at)+NF_CFG.reAskMin*60000):null; }   // condition 3: when the last answer was "בעוד 10 דק'", the T0 moves to +10 and the standing repeat is suppressed
+// terminal answers -> no more stages. done/notdone/start (Batch 2) + meeting arrived/notarrived/cancelled (Batch 3).
+// NOTE: "move"/"confirm"/"onway"/"remind"/"ack" are NOT terminal.
+function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); return !!(a&&/^(done|notdone|start|arrived|cancelled)$/.test(a.answer)); }
+// condition 3: last answer "בעוד 10 דק'" (task/workout 'remind') OR meeting "בדרך" ('onway') -> T0 moves to +10 and the standing repeat is suppressed.
+function nfJourneyReAskMs(type,id){ var a=nfJourneyLatestAnswer(type,id); return (a&&(a.answer==='remind'||a.answer==='onway'))?((a.answeredAt||a.at)+NF_CFG.reAskMin*60000):null; }
 window.nfJourneyReAskMs=nfJourneyReAskMs;
+// R22: the occurrence already has a pre-event confirmation (אני זוכר / אני מתכונן) -> remaining pre-stages go informational.
+function nfJourneyHasConfirm(type,id){ var r=nfJourneyGet(type,id); return !!(r&&r.stages&&r.stages.some(function(s){return s.kind==='answer'&&s.answer==='confirm';})); }
+window.nfJourneyHasConfirm=nfJourneyHasConfirm;
+// A task flagged as a meeting (R17). One place to ask.
+function nfIsMeetingTask(id){ try{ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); return !!(t&&t.meeting); }catch(_){ return false; } }
+window.nfIsMeetingTask=nfIsMeetingTask;
+// R13: compute a stage's fire time (ms) from its data row `off`, the occurrence start Tms, duration, and workout clock ctx.
+// Returns {ms} or null when the stage must be SKIPPED (R18 heads-up skip rule). clamp/skip are heads-up only.
+function nfStageTimeMs(off,Tms,durationMin,wkClock){
+  off=off||{}; var T=Tms;
+  if(off.at==='start') return {ms:T};
+  if(off.afterMin!=null) return {ms:T + (off.fromDuration?((durationMin||NF_CFG.meetingDefaultDurationMin)):off.afterMin)*60000};
+  if(off.eveningBefore){ var e=new Date(T-86400000); var ev=((wkClock&&wkClock.evening)||'20:00').split(':').map(Number); e.setHours(ev[0],ev[1],0,0); return {ms:+e}; }
+  if(off.morningOf){ var m=new Date(T); var mo=((wkClock&&wkClock.morning)||'09:00').split(':').map(Number); m.setHours(mo[0],mo[1],0,0); return {ms:+m}; }
+  if(off.beforeMin!=null){
+    var ms=T-off.beforeMin*60000;
+    if(off.clampLocal){ var c=new Date(T); var cc=String(off.clampLocal).split(':').map(Number); c.setHours(cc[0],cc[1],0,0); if(ms<+c)ms=+c; }   // R18/R20: not earlier than the local clamp (DST-safe: built on the occurrence's own local day)
+    if(off.skipIfAfterBeforeMin!=null && ms>(T-off.skipIfAfterBeforeMin*60000)) return null;   // R18: skip heads-up if it would land later than T-60m
+    return {ms:ms};
+  }
+  return {ms:T};
+}
+// R13: THE generic journey emitter. Reads NF_JOURNEY[jkey] data and returns the stage legs to queue (id,title,body,whenMs,
+// payload,ask,informational). ONE path for meeting, workout and task. Honors: resolved (no legs), re-ask (T0->+10, repeat
+// suppressed), R22 (confirmable pre-stage already confirmed -> informational, no ask), R19 (a non-T0 stage already in the
+// past is dropped; T0 always emitted). No per-type stage logic lives in the callers.
+function nfEmitJourney(jkey,occId,Tms,opts){
+  opts=opts||{}; var J=NF_JOURNEY[jkey]; if(!J)return [];
+  var type=J.type, name=opts.name||'', durationMin=opts.durationMin, nowMs=(opts.nowMs!=null?opts.nowMs:Date.now()), wkClock=opts.wkClock||null, idSuffix=opts.idSuffix||occId;
+  if(nfJourneyResolved(type,occId))return [];
+  var reAsk=nfJourneyReAskMs(type,occId), confirmed=nfJourneyHasConfirm(type,occId), out=[];
+  J.stages.forEach(function(st){
+    var isT0=(st.key==='t0');
+    var when=nfStageTimeMs(st.off,Tms,durationMin,wkClock); if(!when)return;   // R18 skip rule
+    var ms=when.ms;
+    if(reAsk){ if(isT0)ms=reAsk; else if(st.key==='repeat')return; }            // condition 3: T0->+10, standing repeat suppressed
+    if(!isT0 && ms<nowMs)return;                                               // R19: no past stage emitted late; T0 still happens
+    var ask=!!st.ask, informational=false;
+    if(st.confirmable && confirmed){ ask=false; informational=true; }           // R22: confirmed -> later pre-stages informational (no ask)
+    var payload={type:type,id:occId,stage:st.stage,meeting:!!J.meeting,jkey:jkey,ask:ask};
+    if(st.deep)payload.deep=st.deep;
+    out.push({ key:st.key, id:st.item+'_'+idSuffix, title:name, body:'', whenMs:ms, payload:payload, ask:ask, informational:informational, deep:st.deep||null });
+  });
+  return out;
+}
+window.nfEmitJourney=nfEmitJourney;
 window.nfJourneyGet=nfJourneyGet;window.nfJourneyResolved=nfJourneyResolved;window.nfJourneyRecordShown=nfJourneyRecordShown;
 // R24: the notification-center outcome chip for a center item — "ענית: {button label}" or "ממתין לאישור".
 function nfCenterChip(it){ try{
-  var id=String((it&&it.id)||'').split('@')[0], type=null, occ=null;
-  if(/^task_/.test(id)){ type='task'; occ=id.split('_')[1]; }
-  else if(/^(routine|workout)_/.test(id)){ type='workout'; var pr=id.split('_'); occ=pr[1]+'__'+(pr.slice(2).join('_')||''); }
+  var id=String((it&&it.id)||'').split('@')[0], type=null, occ=null, meeting=false;
+  var mt=id.match(/^(mhead|mearly|mrepeat|mend|tat|task|fup_task|tmorning|overdue)_(.+)$/);   // task/meeting legs -> type task, occ=taskId
+  if(mt){ type='task'; occ=mt[2]; meeting=(typeof nfIsMeetingTask==='function')&&nfIsMeetingTask(occ); }
+  else if(/^(routine|workout|wk)_/.test(id)){ type='workout'; var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); occ=(pr[1]||'')+'__'+(pr.slice(2).join('_')||''); }
   if(!type)return '';
   var a=nfJourneyLatestAnswer(type,occ); if(!a){ var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000; return (it&&it.ts&&(Date.now()-it.ts>staleMs))?'לא נענה':'ממתין לאישור'; }   // R11
-  var L=(type==='workout')?{start:'להתחיל עכשיו',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן'}:{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע'};
+  var L=meeting?{confirm:'אני זוכר',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
+        :(type==='workout')?{start:'להתחיל עכשיו',confirm:'אני מתכונן',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן',done:'התאמנתי'}
+        :{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע',ack:'אני מטפל בזה'};
   return 'ענית: '+(L[a.answer]||a.answer);
 }catch(_){return '';} }
 window.nfCenterChip=nfCenterChip;
@@ -3261,8 +3364,14 @@ function nfJourneyLines(type,id){
   rec.stages.filter(function(s){return s.kind==='answer';}).forEach(function(s){
     var hh=_nfHHfromMs(s.answeredAt||s.at), dt=s.moveTo?new Date(s.moveTo).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
     var L={ done:'סימנת בוצע · '+hh, notdone:'סימנת לא בוצע · '+hh, remind:'ביקשת תזכורת חוזרת · '+hh, move:'דחית ל-'+dt+' · '+hh,
-            ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh };   // BC-1 ack line
-    var key=(type==='workout'&&s.answer==='notdone')?'wk_notdone':s.answer;
+            ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh,
+            // §4b Batch 3 lines
+            confirm_meeting:'אישרת שאתה זוכר · '+hh, confirm_workout:'אישרת שאתה מתכונן · '+hh,
+            arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh, onway:'ביקשת תזכורת חוזרת · '+hh };
+    var key=s.answer;
+    if(type==='workout'&&s.answer==='notdone')key='wk_notdone';
+    else if(s.answer==='confirm')key=(type==='workout')?'confirm_workout':'confirm_meeting';   // זוכר (meeting) vs מתכונן (workout)
+    if(L[key])out.push(L[key]);
     if(L[key])out.push(L[key]);
   });
   return out;
@@ -3271,8 +3380,8 @@ window.nfJourneyLines=nfJourneyLines;
 // cancel every push/in-app leg of an occurrence (R8 "cancel obsolete legs"); optional keepT0 for the re-ask.
 function nfJourneyStageIds(type,id,keepT0){
   var ids;
-  if(type==='task') ids=['tat_'+id,'fup_task_'+id,'task_'+id,'tmorning_'+id,'overdue_'+id];
-  else { var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__'); ids=['wk_timetogo_'+rid+'_'+dt,'wk_repeat_'+rid+'_'+dt,'wk_unlock_'+rid+'_'+dt,'wk_warmup_'+rid+'_'+dt,'wk_rescue_'+rid+'_'+dt]; }
+  if(type==='task') ids=['tat_'+id,'fup_task_'+id,'task_'+id,'tmorning_'+id,'overdue_'+id,'mhead_'+id,'mearly_'+id,'mrepeat_'+id,'mend_'+id];   // meeting legs (Batch 3) cancelled too; a no-op for a plain task
+  else { var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__'); ids=['wk_timetogo_'+rid+'_'+dt,'wk_repeat_'+rid+'_'+dt,'wk_unlock_'+rid+'_'+dt,'wk_warmup_'+rid+'_'+dt,'wk_rescue_'+rid+'_'+dt,'wk_eveningBefore_'+rid+'_'+dt,'wk_morning_'+rid+'_'+dt,'wk_end_'+rid+'_'+dt]; }
   if(keepT0) ids=ids.filter(function(x){ return !/^tat_|^wk_timetogo_/.test(x); });
   return ids;
 }
@@ -3281,6 +3390,17 @@ function nfCancelOccurrence(type,id,keepT0){ try{ nfJourneyStageIds(type,id,keep
 function nfJourneyAnswer(type,id,answer,opts){
   opts=opts||{}; var stage=opts.stage||'t0';
   try{
+    if(type==='task' && (typeof nfIsMeetingTask==='function') && nfIsMeetingTask(id)){
+      // R18/R22 MEETING answers. Store under 'task' (same record), meeting-specific semantics.
+      var mt=(tasks||[]).find(function(x){return String(x.id)===String(id);});
+      if(answer==='confirm'){ nfJourneyRecordAnswer('task',id,stage,'confirm'); }   // "אני זוכר" — NOT terminal; later pre-stages go informational (R22)
+      else if(answer==='arrived'){ nfComplete('task',id); nfJourneyRecordAnswer('task',id,stage,'arrived'); nfCancelOccurrence('task',id); }   // happened -> terminal, like task 'done'
+      else if(answer==='notarrived'){ if(mt){ mt.notDone=true; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'notarrived'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // the ONLY path to "missed" for a meeting
+      else if(answer==='cancelled'){ if(mt){ mt.meetingStatus='cancelled'; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'cancelled'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // "בטל פגישה"/"לא בתוקף" -> kept in history, NOT done, NOT missed
+      else if(answer==='onway'){ nfJourneyRecordAnswer('task',id,stage,'onway'); nfCancelOccurrence('task',id,true); if(typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs('re-ask'); }   // "בדרך" — one re-ask at +10, replaces the +15 repeat (condition 3)
+      else if(answer==='move'){ nfJourneyRecordAnswer('task',id,stage,'move'); nfCancelOccurrence('task',id); try{ openPostpone('task',id); }catch(_){} }   // old legs cancelled; the move save reschedules a fresh meeting journey
+      return true;
+    }
     if(type==='task'){
       if(answer==='done'){ nfComplete('task',id); nfJourneyRecordAnswer('task',id,stage,'done'); nfCancelOccurrence('task',id); }
       else if(answer==='notdone'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(t){ t.notDone=true; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'notdone'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // the ONLY path to "missed" (explicit)
@@ -3303,9 +3423,21 @@ function nfOpenConfirmCard(type,id,stage){
   try{
     if(!(window.Notify&&Notify.sheet&&window.nfJourneyAnswer))return false;
     var nm='';
-    if(type==='task'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(!t||t.completed||t.notDone)return false; nm=t.text||''; }
+    if(type==='task'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(!t||t.completed||t.notDone||t.meetingStatus==='cancelled')return false; nm=t.text||''; }
     var A=window.nfJourneyAnswer, mk=function(l,a,pri){return {label:l,primary:!!pri,deep:false,action:function(){A(type,id,a,{stage:stage||'t0',surface:'card'});}};};
     var actions, title, body;
+    if(type==='task'&&t&&t.meeting){   // R18 MEETING confirm cards (§3 labels per stage)
+      var mp={type:'task',id:id,stage:stage||'primary',meeting:true}, jt=(typeof nfJourneyText==='function')?nfJourneyText(mp):null;
+      var confirmed=(typeof nfJourneyHasConfirm==='function')&&nfJourneyHasConfirm('task',id);
+      if(stage==='headsup'){ actions=[mk('אני זוכר','confirm',true),mk('נדחה','move'),mk('בטל פגישה','cancelled')]; }
+      else if(stage==='early'){ actions=confirmed?[]:[mk('עדיין בתוקף','confirm',true),mk('נדחה','move'),mk('לא בתוקף (ביטול)','cancelled')]; }   // §3: already confirmed -> informational, no buttons
+      else { actions=[mk('הגעתי','arrived',true),mk('בדרך','onway'),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // T0 / repeat / end
+      var _mpast=t.datetime&&(+new Date(t.datetime)<Date.now())&&/^(primary|repeat|end)$/.test(stage||'primary');
+      if(jt){ title=jt.title; body=jt.body; } else { title=nm; body=''; }
+      if(_mpast){ title='לא אישרת: '+nm; body='האם זה קרה?'; }   // §4 pending card (meeting opened later)
+      Notify.sheet({type:type,ask:actions.length>0,decision:actions.length>0,entity:{id:id},stage:stage||'primary',family:'lav',title:title,body:body,actions:actions});
+      return true;
+    }
     if(type==='task'&&stage==='before'){   // BC-1: informational pre-reminder card — acknowledge (does NOT complete) or move
       actions=[mk('אני מטפל בזה','ack',true),mk('נדחה','move')];
       title=nm; body='תזכורת מוקדמת';
@@ -4362,8 +4494,16 @@ async function saveEdit(id){
   if(urlEl)t.url=urlEl.value.trim()||null;
   const notesEl=document.getElementById('enotes-'+id);             // optional field: only exists when the task has notes
   if(notesEl){const v=notesEl.value.trim().slice(0,4000);if(v)t.notes=v;else delete t.notes;}
+  // R17: פגישה toggle + duration (30/60/90/120, default 60). A meeting runs the meeting journey (R18).
+  const meetEl=document.getElementById('emeet-'+id);
+  if(meetEl){ if(meetEl.checked){ t.meeting=true; const dc=document.querySelector('#edur-'+id+' .dur-chip.on'); t.durationMin=dc?(+dc.getAttribute('data-d')):(t.durationMin!=null?t.durationMin:60); }
+    else { delete t.meeting; delete t.durationMin; } }
   t.calendarEventId=null;save();render();await syncTask(t);toast('משימה עודכנה');
 }
+// R17 helpers: toggle the duration-chips row and pick a duration (read on save).
+function toggleMeetingRow(id){ try{ const on=document.getElementById('emeet-'+id).checked; const row=document.getElementById('edur-'+id); if(row)row.style.display=on?'':'none'; }catch(_){} }
+function setMeetingDur(id,d,el){ try{ const row=document.getElementById('edur-'+id); if(row)row.querySelectorAll('.dur-chip').forEach(function(b){b.classList.toggle('on',b===el);}); }catch(_){} }
+window.toggleMeetingRow=toggleMeetingRow; window.setMeetingDur=setMeetingDur;
 function cancelEdit(id){const el=document.getElementById('edit-'+id);if(el)el.classList.remove('on')}
 
 // ── Image helpers ──────────────────────────────────────────────────────────────
@@ -4725,6 +4865,12 @@ function renderTaskCard(task){
   <div class="card-edit" id="edit-${task.id}">
     <textarea class="edit-txt" id="etxt-${task.id}" rows="2">${esc(task.text)}</textarea>
     <input class="edit-dt" id="edt-${task.id}" type="datetime-local" value="${dtLocal}">
+    <div class="edit-meeting-row">
+      <label class="edit-meeting-toggle"><input type="checkbox" id="emeet-${task.id}"${task.meeting?' checked':''} onchange="toggleMeetingRow(${task.id})"> פגישה</label>
+      <div class="edit-dur-chips" id="edur-${task.id}"${task.meeting?'':' style="display:none"'}>
+        ${[30,60,90,120].map(d=>`<button type="button" class="dur-chip${(task.durationMin!=null?task.durationMin:60)===d?' on':''}" data-d="${d}" onclick="setMeetingDur(${task.id},${d},this)">${d}</button>`).join('')}
+      </div>
+    </div>
     <div class="edit-link-row">
       <input class="edit-url" id="eurl-${task.id}" type="url" placeholder="🔗 לינק (אופציונלי)" value="${esc(task.url||'')}">
     </div>
@@ -6069,6 +6215,16 @@ function nfFact(n){   // ONE emoji-free data fact for the S8 body, from the live
 function nfMinsBefore(n){ try{ var ev=nfEventMs(n.payload||{}),fa=+new Date(n.fireAt); if(ev&&ev>fa)return Math.round((ev-fa)/60000); }catch(_){} return 0; }   // real minutes to the event start
 // §4 EXACT texts for the journey ASK stages ({t}=item name). Verbatim — no "prefix · " wrapper. null = not a journey ask stage.
 function nfJourneyText(p){ try{ var nm=nfItemName(p)||'', st=p.stage||'';
+  var _hh=function(){ try{ var ms=nfEventMs(p); return ms?new Date(ms).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false}):''; }catch(_){ return ''; } };
+  if(p.type==='task'&&p.meeting){   // §4 MEETING stages (R18)
+    if(st==='headsup')return {title:nm+' · היום ב-'+_hh(), body:'תזכורת מוקדמת. אשר שאתה זוכר'};
+    if(st==='early'){ var confirmed=(typeof nfJourneyHasConfirm==='function')&&nfJourneyHasConfirm('task',p.id);   // R22: already confirmed -> informational reminder
+      return confirmed?{title:'עוד 30 דקות: '+nm, body:'תזכורת. אישרת שאתה זוכר'}:{title:'עוד 30 דקות: '+nm, body:'עדיין בתוקף?'}; }
+    if(st==='primary')return {title:nm+' · עכשיו', body:'האם זה מתקיים?'};        // §4 "T0 meeting"
+    if(st==='repeat')return {title:'עדיין לא ענית', body:nm+': האם זה מתקיים?'};  // §4 "repeat (meeting)"
+    if(st==='end')return {title:nm+' · הסתיים', body:'האם זה קרה?'};              // §4 "end (meeting)"
+    return null;
+  }
   if(p.type==='task'||p.type==='routine'){
     if(st==='primary')return {title:nm+' · עכשיו', body:'האם בוצע?'};             // §4 "T0 plain task"
     if(st==='followup')return {title:'עדיין לא ענית', body:nm+': האם בוצע?'};     // §4 "follow-up / repeat (plain task)"
@@ -6076,6 +6232,8 @@ function nfJourneyText(p){ try{ var nm=nfItemName(p)||'', st=p.stage||'';
   if(p.type==='workout'){
     if(st==='timetogo')return {title:nm+' · זמן להתחיל', body:'לחץ כדי להתחיל את האימון'};  // §4 "workout T0"
     if(st==='repeat')return {title:'לא התחלת', body:nm+': להתחיל, לדחות או לבטל?'};         // §4 "workout repeat"
+    if(st==='end')return {title:'האימון לא נרשם', body:'האם התאמנת?'};                      // §4 "workout end" (R16)
+    if(/^(eve|morn|warmup|unlock)$/.test(st))return {title:nm+' · בעוד '+(p._minsBefore||'')+" דק'", body:'מתכונן?'};  // §4 "workout lead-up ask"; {n} filled by nfEnrich
   } }catch(_){} return null; }
 function nfEnrich(n){
   try{ var p=n.payload||{};
@@ -6105,7 +6263,11 @@ function nfEnrich(n){
       // morning = summary; otherwise distinguish AT-TIME vs BEFORE by the REAL minutes to the start.
       // INVARIANT 4: ONE function decides userSet — nfIsUserSet, the SAME call buildSmartPushBatch uses (no divergent regex).
       n.userSet=nfIsUserSet(p);
-      if(/followup/.test(s)){n.alfred=true;n.moment='r_after';n.level=1;}
+      if(p.meeting&&/^(headsup|early|repeat|end)$/.test(s)){   // R18 meeting pre/post stages (T0 'primary' falls through to r_at_time below). §4 text comes from nfJourneyText.
+        n.moment=(s==='headsup')?'meeting_headsup':(s==='early')?'meeting_early':(s==='repeat')?'meeting_repeat':'meeting_end';
+        n.level=(s==='repeat')?3:2; n.quietBypass=true;   // userSet already -> quiet/cap exempt; quietBypass keeps the push leg unshifted
+      }
+      else if(/followup/.test(s)){n.alfred=true;n.moment='r_after';n.level=1;}
       else if(/overdue/.test(s)){n.alfred=true;n.moment='r_miss';n.level=2;}
       else if(/morn/.test(s)){n.alfred=true;n.moment='r_morning_summary';n.level=1;}
       else { const _mb=nfMinsBefore(n);   // the user chose this reminder time (userSet set above)

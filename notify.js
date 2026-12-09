@@ -513,19 +513,33 @@
     // Batch-2 journey = PLAIN TASK (R14) + WORKOUT (R15). Routines (recurring, non-workout) keep their legacy banner — their
     // own journey/confirm-card (task-style answers via toggleRoutineComplete) is Batch 3; routing a routine here would show
     // §3 task answers whose "בוצע" calls nfComplete('task',rid__dt) and no-ops. So: task only.
-    var jtask = p.type === 'task' && /^(primary|followup)$/.test(p.stage || '');
-    var jwk = p.type === 'workout' && /^(timetogo|repeat)$/.test(p.stage || '');
-    var jbefore = p.type === 'task' && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
-    var ask = jtask || jwk, jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
+    // Batch-3: a meeting (task flagged פגישה) carries p.meeting; its stages use MEETING labels (§3), NOT the plain-task ones.
+    var jmeeting = p.type === 'task' && p.meeting && /^(headsup|early|primary|repeat|end)$/.test(p.stage || '');
+    var jtask = p.type === 'task' && !p.meeting && /^(primary|followup)$/.test(p.stage || '');
+    var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|morn|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too
+    var jbefore = p.type === 'task' && !p.meeting && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
+    // the emitter marks informational (R22-confirmed pre-stage) with p.ask===false -> banner, not a sheet.
+    var isAsk = (p.ask !== false);
+    var jwkLead = jwk && /^(eve|morn|warmup|unlock)$/.test(p.stage || '');
+    var ask = (jtask || (jwk && isAsk) || (jmeeting && isAsk)), jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
     var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
     var actions;
-    if (ask && A) {
+    if (jmeeting && A && isAsk) {   // §3 meeting cards -> confirm sheet
+      actions = (p.stage === 'headsup') ? [mk('אני זוכר', 'confirm', true), mk('נדחה', 'move'), mk('בטל פגישה', 'cancelled')]
+        : (p.stage === 'early') ? [mk('עדיין בתוקף', 'confirm', true), mk('נדחה', 'move'), mk('לא בתוקף (ביטול)', 'cancelled')]
+          : [mk('הגעתי', 'arrived', true), mk('בדרך', 'onway'), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')];   // T0 / repeat / end
+      decision = true;
+    } else if (ask && A) {
       actions = jwk
-        ? [mk('להתחיל עכשיו', 'start', true, true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')]   // §3 workout T0/repeat
+        ? (jwkLead ? [mk('אני מתכונן', 'confirm', true), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')]   // §3 workout lead-up
+          : (p.stage === 'end') ? [mk('התאמנתי', 'done', true), mk('לא התאמנתי', 'notdone'), mk('נדחה', 'move')]   // §3 workout end
+            : [mk('להתחיל עכשיו', 'start', true, true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')])   // §3 workout T0/repeat
         : [mk('בוצע', 'done', true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא בוצע', 'notdone')];                    // §3 task T0/repeat
-      decision = true;   // route to the confirm card (sheet); renderSheet falls back to a banner on the R25 exceptions
+      decision = true;   // route to the confirm card (sheet); R25: ask stages always a sheet (no banner fallback)
     } else if (jbefore && A) {
       actions = [mk('אני מטפל בזה', 'ack', true), mk('נדחה', 'move')];   // BC-1: informational banner shows the SAME buttons as its card (in-app parity); NOT an ask (banner, not sheet); tap opens the card
+    } else if (jmeeting && A) {   // informational meeting pre-stage (R22 already confirmed) -> banner; tap opens the card
+      actions = [mk('אני זוכר', 'confirm', true)];
     } else if (p.type === 'workout') {
       if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
       else actions = [{ label: 'התחל', primary: true, navigate: true }, { label: 'דחה ב-15 דק׳' }];
