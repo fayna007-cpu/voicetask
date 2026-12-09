@@ -2856,9 +2856,13 @@ function buildSmartPushBatch(windowMs){
         const atMs=_reAsk||startMs;
         // C8: if a resolved-journey at-time for this routine+instant is already in the batch, do NOT add a parallel one
         const hasAtTime=batch.some(n=>/^wk_timetogo_/.test(n.id)&&String((n.payload&&n.payload.id)||'').indexOf(rid+'__')===0&&Math.abs(+new Date(n.fireAt)-atMs)<60000);
-        if(!hasAtTime) queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(atMs),{payload:{type:'workout',id:occ,stage:'timetogo'}});
+        if(!hasAtTime) queue('wk_timetogo_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(atMs),{payload:{type:'workout',id:occ,stage:'timetogo',ask:true}});
         // R15: T+15 workout repeat (a new stage). Suppressed after a re-ask (condition 3).
-        if(!_reAsk) queue('wk_repeat_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(startMs+_wkRepMin*60000),{payload:{type:'workout',id:occ,stage:'repeat'}});
+        if(!_reAsk) queue('wk_repeat_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(startMs+_wkRepMin*60000),{payload:{type:'workout',id:occ,stage:'repeat',ask:true}});
+        // R16: workout END ask at T+duration, for EVERY workout (incl. resolved-program ones that skip the inline journey).
+        // Dedups by id against the inline path's wk_end. Only fires if unanswered + no saved session (the guards above).
+        const _wkDur=(r.durationMin!=null?r.durationMin:(r.duration!=null?r.duration:NF_CFG.workoutEndDefaultDurationMin));
+        queue('wk_end_'+rid+'_'+dt,'אימון',r.name||r.text||'אימון',new Date(startMs+_wkDur*60000),{payload:{type:'workout',id:occ,stage:'end',ask:true}});
       });
     });
   }catch(e){try{window.__nfErr={where:'wk-attime-guarantee',msg:e&&e.message,at:Date.now()};}catch(_){}}
