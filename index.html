@@ -2647,10 +2647,12 @@ function buildSmartPushBatch(windowMs){
       // AFTER the slot itself. Skip it for a same-day early slot; keep it for later-today / tomorrow slots.
       const skipRMorning=isToday && (+slot <= +morningFire + 60*60000);
       if(r.morningReminder!==false && !skipRMorning)
-        queue('rmorning_'+r.id+'_'+ds,'🗓️ תזכורת: '+name,`${isToday?'היום':isTomorrow?'מחר':ds} בשעה ${slotFmt} — ${ctx.morning}`,morningFire);
+        // R30: the routine's FIRST pre-time stage (morning heads-up) is an ASK (אני זוכר / נדחה) — payload so it routes in-app + on tap.
+        queue('rmorning_'+r.id+'_'+ds,'🗓️ תזכורת: '+name,`${isToday?'היום':isTomorrow?'מחר':ds} בשעה ${slotFmt} — ${ctx.morning}`,morningFire,{payload:{type:'routine',id:r.id+'__'+iso,stage:'morning'},actions:V2_DEFAULT_ACTIONS,requireInteraction:true});
       const routineReminderMins=r.reminder!=null?r.reminder:s.routines.reminderMins;
       if(routineReminderMins>0){
-        queue('rslot_'+r.id+'_'+ds,'⚡ '+name,ctx.pre(routineReminderMins),new Date(slot-routineReminderMins*60000));
+        // R28/R30: the routine at-time ask keeps its EXISTING answers (בוצע / דחה לשעה) — payload so it surfaces in-app as a sheet too.
+        queue('rslot_'+r.id+'_'+ds,'⚡ '+name,ctx.pre(routineReminderMins),new Date(slot-routineReminderMins*60000),{payload:{type:'routine',id:r.id+'__'+iso,stage:'primary'},actions:V2_DEFAULT_ACTIONS,requireInteraction:true});
       }
       // Follow-up for routine slot
       if(s.routines.followupEnabled!==false){
@@ -3213,6 +3215,24 @@ function nfSessionDone(rid,dateStr){
     return sx.some(function(s){return s&&!s.test&&s.source!=='test'&&String(s.routineId)===String(rid)&&String(s.dateStr||s.date||'').slice(0,10)===day;});
   }catch(_){return false;}
 }
+// R31 matching rule: WHICH planned occurrence a saved (non-test) session completes. A session for the routine on the SAME
+// local day completes it; when the routine has MORE THAN ONE occurrence that day, the session completes the occurrence
+// NEAREST its start time within a ±WIN window (so two planned workouts close in time are disambiguated). Single occurrence
+// per day -> the lenient day-match (do it anytime that day). Distinct routines are already unambiguous (matched by routineId).
+function nfSessionForOccurrence(rid,occIso){
+  try{ if(occIso==null)return false; var day=String(occIso).slice(0,10), occMs=+new Date(occIso), WIN=3*3600000;
+    var sx=JSON.parse(localStorage.getItem('vt_wk_sessions')||'[]'); if(!Array.isArray(sx))return false;
+    var sameDay=sx.filter(function(s){return s&&!s.test&&s.source!=='test'&&String(s.routineId)===String(rid)&&String(s.dateStr||s.date||'').slice(0,10)===day;});
+    if(!sameDay.length)return false;
+    var r=(routines||[]).find(function(x){return String(x.id)===String(rid);});
+    var occs=r&&typeof listRoutineInstances==='function'?(listRoutineInstances(r)||[]).map(function(i){return i.dt;}).filter(function(d){return String(d).slice(0,10)===day;}):[occIso];
+    if(occs.length<=1)return true;   // one occurrence that day -> lenient day-match
+    return sameDay.some(function(s){ var ss=+new Date(s.start||s.startedAt||s.ts||s.dateStr||s.date); if(isNaN(ss))return true;
+      var nearest=occs.reduce(function(a,b){return Math.abs(+new Date(b)-ss)<Math.abs(+new Date(a)-ss)?b:a;});
+      return String(nearest)===String(occIso) && Math.abs(occMs-ss)<=WIN; });
+  }catch(_){return false;}
+}
+window.nfSessionForOccurrence=nfSessionForOccurrence;
 window.nfSessionDone=nfSessionDone;
 // is THIS occurrence done via ANY signal — task.completed | completedDates | a matching completed session (link-agnostic)?
 function nfOccurrenceDone(type,id,dateStr){
@@ -3298,7 +3318,7 @@ const NF_JOURNEY={
 window.NF_JOURNEY=NF_JOURNEY;
 // R23: per-occurrence journey record. Separate store; NEVER touches stats or streak; no migration (missing record = empty).
 const NF_JOURNEY_KEY='vt_journey';
-function nfJourneyKey(type,id){ return (type==='task')?('task:'+id):('workout:'+String(id)); }   // id = taskId, or rid__dt for a workout occurrence
+function nfJourneyKey(type,id){ return (type==='task')?('task:'+id):(type==='routine')?('routine:'+String(id)):('workout:'+String(id)); }   // id = taskId, or rid__dt for a workout/routine occurrence (R30 routine pre-stage confirm is stored under routine:)
 function nfJourneyAll(){ try{ return JSON.parse(localStorage.getItem(NF_JOURNEY_KEY)||'{}')||{}; }catch(_){ return {}; } }
 function nfJourneyGet(type,id){ try{ return nfJourneyAll()[nfJourneyKey(type,id)]||null; }catch(_){ return null; } }   // null = empty record (R23)
 function nfJourneySave(all){ try{ localStorage.setItem(NF_JOURNEY_KEY,JSON.stringify(all)); }catch(_){} }
@@ -3404,6 +3424,7 @@ window.nfJourneyLines=nfJourneyLines;
 function nfJourneyStageIds(type,id,keepT0){
   var ids;
   if(type==='task') ids=['tat_'+id,'fup_task_'+id,'task_'+id,'tmorning_'+id,'overdue_'+id,'mhead_'+id,'mearly_'+id,'mrepeat_'+id,'mend_'+id];   // meeting legs (Batch 3) cancelled too; a no-op for a plain task
+  else if(type==='routine'){ var rp=String(id).split('__'), rr=rp[0], rd=rp.slice(1).join('__'), day=String(rd).slice(0,10); ids=['rmorning_'+rr+'_'+day,'rslot_'+rr+'_'+day,'fup_r_'+rr+'_'+day,'rmorning_'+rr+'_'+rd,'rslot_'+rr+'_'+rd,'fup_r_'+rr+'_'+rd]; }   // R30 routine legs (push ids use ymd; cover both ymd + iso forms)
   else { var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__'); ids=['wk_timetogo_'+rid+'_'+dt,'wk_repeat_'+rid+'_'+dt,'wk_unlock_'+rid+'_'+dt,'wk_warmup_'+rid+'_'+dt,'wk_rescue_'+rid+'_'+dt,'wk_eveningBefore_'+rid+'_'+dt,'wk_morning_'+rid+'_'+dt,'wk_end_'+rid+'_'+dt]; }
   if(keepT0) ids=ids.filter(function(x){ return !/^tat_|^wk_timetogo_/.test(x); });
   return ids;
@@ -3432,6 +3453,14 @@ function nfJourneyAnswer(type,id,answer,opts){
       else if(answer==='move'){ nfJourneyRecordAnswer('task',id,stage,'move'); nfCancelOccurrence('task',id); try{ openPostpone('task',id); }catch(_){} }   // occurrence-keyed restart: old legs cancelled; the move save reschedules a fresh journey
       return true;
     }
+    if(type==='routine'){
+      // R30: the routine's FIRST pre-time stage (morning) is "אני זוכר / נדחה". The at-time 'done'/'snooze' do NOT come here
+      // (R28: the card calls nfComplete/openPostpone directly) — only the pre-stage confirm/move use the answer function.
+      var rp2=String(id).split('__'), rrid2=rp2[0], rdt2=rp2.slice(1).join('__');
+      if(answer==='confirm'){ nfJourneyRecordAnswer('routine',id,stage,'confirm'); }   // non-terminal; later pre-time stages (if any) go informational
+      else if(answer==='move'){ nfJourneyRecordAnswer('routine',id,stage,'move'); nfCancelOccurrence('routine',id); try{ openPostpone('routine',rrid2,rdt2); }catch(_){} }
+      return true;
+    }
     var p=String(id).split('__'), rid=p[0], dt=p.slice(1).join('__');
     if(answer==='confirm'){ nfJourneyRecordAnswer('workout',id,stage,'confirm'); }   // R22 "אני מתכונן" — NOT terminal; later lead-ups go informational
     else if(answer==='start'){ nfJourneyRecordAnswer('workout',id,stage,'start'); nfCancelOccurrence('workout',id); try{ if(window.WorkoutHome&&WorkoutHome.openFromNotif)WorkoutHome.openFromNotif(rid,dt,'start'); else if(window._v2RouteAction)_v2RouteAction('open','workout',id); }catch(_){} }   // deep link to the start screen; completion ONLY by a saved session (R9)
@@ -3456,7 +3485,8 @@ function nfOpenConfirmCard(type,id,stage){
       var confirmed=(typeof nfJourneyHasConfirm==='function')&&nfJourneyHasConfirm('task',id);
       if(stage==='headsup'){ actions=[mk('אני זוכר','confirm',true),mk('נדחה','move'),mk('בטל פגישה','cancelled')]; }
       else if(stage==='early'){ actions=confirmed?[]:[mk('עדיין בתוקף','confirm',true),mk('נדחה','move'),mk('לא בתוקף (ביטול)','cancelled')]; }   // §3: already confirmed -> informational, no buttons
-      else { actions=[mk('הגעתי','arrived',true),mk('בדרך','onway'),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // T0 / repeat / end
+      else if(stage==='end'){ actions=[mk('הגעתי','arrived',true),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // §3 v7: meeting END has NO "בדרך" (the event is over)
+      else { actions=[mk('הגעתי','arrived',true),mk('בדרך','onway'),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // T0 / repeat
       var _mpast=t.datetime&&(+new Date(t.datetime)<Date.now())&&/^(primary|repeat|end)$/.test(stage||'primary');
       if(jt){ title=jt.title; body=jt.body; } else { title=nm; body=''; }
       if(_mpast){ title='לא אישרת: '+nm; body='האם זה קרה?'; }   // §4 pending card (meeting opened later)
@@ -3468,8 +3498,13 @@ function nfOpenConfirmCard(type,id,stage){
       var rr=(routines||[]).find(function(x){return String(x.id)===String(rrid);}); if(!rr)return false;
       if((rr.completedDates||[]).indexOf(rdt)>=0 || (typeof nfSessionDone==='function'&&nfSessionDone(rrid,rdt)))return false;   // done -> Home, no side effect
       var rnm=rr.name||rr.text||'';
-      var rdone=function(){ try{ if(window.nfComplete)nfComplete('routine',id); }catch(_){} };
       var rmove=function(){ try{ openPostpone('routine',rrid,rdt); }catch(_){} };   // routines keep their existing missed semantics (R28: unchanged)
+      if(stage==='morning'){   // R30: the FIRST pre-time stage is an ASK — אני זוכר / נדחה (NOT בוצע). "אני זוכר" records a non-terminal confirm via the ONE answer fn.
+        var A2=window.nfJourneyAnswer;
+        Notify.sheet({type:'routine',ask:true,decision:true,entity:{id:id},stage:'morning',family:'lav',title:rnm+' · היום',body:'תזכורת מוקדמת. אשר שאתה זוכר',actions:[{label:'אני זוכר',primary:true,deep:false,action:function(){ if(A2)A2('routine',id,'confirm',{stage:'morning',surface:'card'}); }},{label:'נדחה',deep:false,action:rmove}]});
+        return true;
+      }
+      var rdone=function(){ try{ if(window.nfComplete)nfComplete('routine',id); }catch(_){} };   // R28 at-time: existing completion fn (toggleRoutineComplete)
       Notify.sheet({type:'routine',ask:true,decision:true,entity:{id:id},stage:stage||'primary',family:'lav',title:rnm+' · עכשיו',body:'האם בוצע?',actions:[{label:'בוצע',primary:true,deep:false,action:rdone},{label:'דחה לשעה',deep:false,action:rmove}]});
       return true;
     }
@@ -3505,7 +3540,7 @@ function nfReconcileCompletions(){
     (routines||[]).forEach(function(r){ if(!r)return;
       (listRoutineInstances(r)||[]).forEach(function(i){
         var dt=i.dt; if(!dt||i.skipped)return; var ms=+new Date(dt); if(isNaN(ms)||ms<from||ms>now)return;
-        if(!i.completed && (r.completedDates||[]).indexOf(dt)===-1 && nfSessionDone(r.id,dt)){
+        if(!i.completed && (r.completedDates||[]).indexOf(dt)===-1 && nfSessionForOccurrence(r.id,dt)){   // R31: nearest-occurrence match (day-match when single)
           if(!r.completedDates)r.completedDates=[]; r.completedDates.push(dt); touched=true;
           var kind=r.kind==='workout'?'workout':'routine';
           log.push(kind+' '+r.id+'@'+String(dt).slice(0,16)+' → done (matched a completed session)');

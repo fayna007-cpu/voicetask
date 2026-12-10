@@ -510,6 +510,8 @@
     var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|eveningBefore|morn|morning|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too (WkBrief uses morning/eveningBefore; the inline emitter uses morn/eve)
     var jbefore = p.type === 'task' && !p.meeting && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
     var jroutine = p.type === 'routine' && /^(primary|followup)$/.test(p.stage || '');   // R28: routine ask -> confirm sheet (existing answers/functions)
+    var jroutinePre = p.type === 'routine' && (p.stage === 'morning');   // R30: routine FIRST pre-time stage (morning heads-up) -> אני זוכר / נדחה
+    var rtPreConfirmed = jroutinePre && root.nfJourneyHasConfirm && root.nfJourneyHasConfirm('routine', p.id);
     var jwkLead = jwk && /^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(p.stage || '');
     // the inline emitter marks a R22-confirmed pre-stage with p.ask===false. The WkBrief path (resolved program) sets no
     // p.ask, so for a workout LEAD-UP we also consult the journey record directly -> once confirmed, it goes informational.
@@ -521,7 +523,8 @@
     if (jmeeting && A && isAsk) {   // §3 meeting cards -> confirm sheet
       actions = (p.stage === 'headsup') ? [mk('אני זוכר', 'confirm', true), mk('נדחה', 'move'), mk('בטל פגישה', 'cancelled')]
         : (p.stage === 'early') ? [mk('עדיין בתוקף', 'confirm', true), mk('נדחה', 'move'), mk('לא בתוקף (ביטול)', 'cancelled')]
-          : [mk('הגעתי', 'arrived', true), mk('בדרך', 'onway'), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')];   // T0 / repeat / end
+          : (p.stage === 'end') ? [mk('הגעתי', 'arrived', true), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')]   // §3 v7: END has no "בדרך"
+            : [mk('הגעתי', 'arrived', true), mk('בדרך', 'onway'), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')];   // T0 / repeat
       decision = true;
     } else if (ask && A) {
       actions = jwk
@@ -536,7 +539,12 @@
       actions = [mk('אני זוכר', 'confirm', true)];
     } else if (jwkLead && A) {   // R22: a CONFIRMED workout lead-up -> informational banner (no ask); its tap opens the card
       actions = [mk('אני מתכונן', 'confirm', true)];
-    } else if (jroutine && A) {   // R28/BC-2: routine ask -> confirm sheet; answers via the EXISTING functions (nfComplete->toggleRoutineComplete; openPostpone), NOT the task answer fn
+    } else if (jroutinePre && A && !rtPreConfirmed) {   // R30: routine FIRST pre-time stage (unconfirmed) -> ask sheet "אני זוכר / נדחה" (confirm recorded via the one answer fn)
+      actions = [{ label: 'אני זוכר', primary: true, action: function () { A('routine', p.id, 'confirm', { stage: 'morning', surface: 'card' }); } }, { label: 'נדחה', action: function () { A('routine', p.id, 'move', { stage: 'morning', surface: 'card' }); } }];
+      decision = true;
+    } else if (jroutinePre && A) {   // R30: after confirmation, a routine pre-time stage is an informational banner (tap opens the card)
+      actions = [{ label: 'אני זוכר', primary: true, action: function () { A('routine', p.id, 'confirm', { stage: 'morning', surface: 'card' }); } }];
+    } else if (jroutine && A) {   // R28/BC-2: routine at-time ask -> confirm sheet; answers via the EXISTING functions (nfComplete->toggleRoutineComplete; openPostpone), NOT the task answer fn
       actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
       decision = true;
     } else if (p.type === 'workout') {
