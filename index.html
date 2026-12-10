@@ -2830,7 +2830,10 @@ function buildSmartPushBatch(windowMs){
         // R13/R18/R22: the FULL workout journey (lead-up asks eve/morn/warmup/unlock, T0, repeat, end) from the ONE generic
         // emitter — resolved/re-ask/confirmed-informational/past-drop handled inside. T0/repeat reuse wk_timetogo_/wk_repeat_.
         if(typeof nfEmitJourney==='function'){
-          nfEmitJourney('workout',occ,+start,{name:nm,durationMin:_dur,nowMs:+now,wkClock:{morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')}}).forEach(leg=>{
+          // DB-1: honor the user's configured warmup (readNotif().warmup) and per-routine wkUnlockMin EXACTLY as master did
+          // (the config defaults are the fallback only). WkBrief already honors these for the resolved-program path.
+          const _offMin={ warmup:(_wk.warmup!=null?+_wk.warmup:NF_CFG.workoutWarmupBeforeMin), unlock:(r.wkUnlockMin!=null?+r.wkUnlockMin:NF_CFG.workoutUnlockBeforeMin) };
+          nfEmitJourney('workout',occ,+start,{name:nm,durationMin:_dur,nowMs:+now,offMin:_offMin,wkClock:{morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')}}).forEach(leg=>{
             queue(leg.id,leg.title,leg.body,new Date(leg.whenMs),{payload:leg.payload,actions:V2_DEFAULT_ACTIONS,requireInteraction:!!leg.ask});
           });
         }
@@ -3342,9 +3345,12 @@ function nfEmitJourney(jkey,occId,Tms,opts){
   var type=J.type, name=opts.name||'', durationMin=opts.durationMin, nowMs=(opts.nowMs!=null?opts.nowMs:Date.now()), wkClock=opts.wkClock||null, idSuffix=opts.idSuffix||(jkey==='workout'?String(occId).replace('__','_'):occId);
   if(nfJourneyResolved(type,occId))return [];
   var reAsk=nfJourneyReAskMs(type,occId), confirmed=nfJourneyHasConfirm(type,occId), out=[];
+  var offMin=opts.offMin||null;   // DB-1: per-stage beforeMin override (user's configured warmup/unlock minutes), honored exactly as master
   J.stages.forEach(function(st){
     var isT0=(st.key==='t0');
-    var when=nfStageTimeMs(st.off,Tms,durationMin,wkClock); if(!when)return;   // R18 skip rule
+    var _off=st.off;
+    if(offMin && _off && _off.beforeMin!=null && offMin[st.key]!=null) _off=Object.assign({},_off,{beforeMin:offMin[st.key]});
+    var when=nfStageTimeMs(_off,Tms,durationMin,wkClock); if(!when)return;   // R18 skip rule
     var ms=when.ms;
     if(reAsk){ if(isT0)ms=reAsk; else if(st.key==='repeat')return; }            // condition 3: T0->+10, standing repeat suppressed
     var isBefore=st.off&&(st.off.beforeMin!=null||st.off.eveningBefore||st.off.morningOf);
@@ -3389,7 +3395,6 @@ function nfJourneyLines(type,id){
     var key=s.answer;
     if(type==='workout'&&s.answer==='notdone')key='wk_notdone';
     else if(s.answer==='confirm')key=(type==='workout')?'confirm_workout':'confirm_meeting';   // זוכר (meeting) vs מתכונן (workout)
-    if(L[key])out.push(L[key]);
     if(L[key])out.push(L[key]);
   });
   return out;
@@ -6283,11 +6288,7 @@ function nfEnrich(n){
     if(p.type==='workout'){ n.alfred=true; n.userSet=nfIsUserSet(p);   // condition 1: at-time + repeat inherit userSet (cap/quiet exempt)
       if(/^repeat$/.test(s)){n.moment='wk_repeat';n.level=3;n.quietBypass=true;}   // R15: T+15 workout repeat
       else if(s==='restEnd'){n.moment='rest_end';n.level=1;}
-      else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;
-        // Item 4: a card-unlock within 20 min of the warmup push is IN-APP ONLY (no extra lock push). Batch-3: a lead-up ASK
-        // keeps its push leg (R18 "push leg and in-app leg"); only an informational unlock stays in-app-only.
-        try{if(!p.ask){var _wu=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif().warmup:45;var _pp=String(p.id).split('__');var _rr=(routines||[]).find(x=>String(x.id)===String(_pp[0]));var _um=(_rr&&_rr.wkUnlockMin!=null)?_rr.wkUnlockMin:30;if((_wu-_um)<=20)n.inAppOnly=true;}}catch(_){if(!p.ask)n.inAppOnly=true;}
-      }
+      else if(s==='unlock'){n.moment='card_open';n.level=2;n.priority=3;n.quietBypass=true;}   // Batch-3 R18: the unlock lead-up is a journey ask with BOTH a push leg and an in-app leg — the old in-app-only (double-push avoidance) is removed so every lead-up gets its push.
       else if(/timetogo|time|t0/.test(s)){n.moment='time_to_go';n.level=3;n.priority=4;n.quietBypass=true;}
       else if(/^end$/.test(s)){n.moment='workout_end';n.level=2;n.quietBypass=true;}   // R16 workout end-of-event ask
       else if(/rescue/.test(s)){n.moment='rescue';n.level=2;n.priority=3;}

@@ -510,9 +510,11 @@
     var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|eveningBefore|morn|morning|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too (WkBrief uses morning/eveningBefore; the inline emitter uses morn/eve)
     var jbefore = p.type === 'task' && !p.meeting && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
     var jroutine = p.type === 'routine' && /^(primary|followup)$/.test(p.stage || '');   // R28: routine ask -> confirm sheet (existing answers/functions)
-    // the emitter marks informational (R22-confirmed pre-stage) with p.ask===false -> banner, not a sheet.
-    var isAsk = (p.ask !== false);
     var jwkLead = jwk && /^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(p.stage || '');
+    // the inline emitter marks a R22-confirmed pre-stage with p.ask===false. The WkBrief path (resolved program) sets no
+    // p.ask, so for a workout LEAD-UP we also consult the journey record directly -> once confirmed, it goes informational.
+    var wkConfirmed = jwkLead && root.nfJourneyHasConfirm && root.nfJourneyHasConfirm('workout', p.id);
+    var isAsk = (p.ask !== false) && !wkConfirmed;
     var ask = (jtask || (jwk && isAsk) || (jmeeting && isAsk)), jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
     var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
     var actions;
@@ -532,6 +534,8 @@
       actions = [mk('אני מטפל בזה', 'ack', true), mk('נדחה', 'move')];   // BC-1: informational banner shows the SAME buttons as its card (in-app parity); NOT an ask (banner, not sheet); tap opens the card
     } else if (jmeeting && A) {   // informational meeting pre-stage (R22 already confirmed) -> banner; tap opens the card
       actions = [mk('אני זוכר', 'confirm', true)];
+    } else if (jwkLead && A) {   // R22: a CONFIRMED workout lead-up -> informational banner (no ask); its tap opens the card
+      actions = [mk('אני מתכונן', 'confirm', true)];
     } else if (jroutine && A) {   // R28/BC-2: routine ask -> confirm sheet; answers via the EXISTING functions (nfComplete->toggleRoutineComplete; openPostpone), NOT the task answer fn
       actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
       decision = true;
