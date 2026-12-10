@@ -366,26 +366,16 @@
   // ── slot 3: decision sheet (3 answers) ──
   var sheetOpen = false;
   function sheet(ev) {
-    return new Promise(function (resolve) {
-      // during an active set, wait for rest
-      if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting())) { var iv = setInterval(function () { if (!(root.WorkoutLive && WorkoutLive.mode() === 'live') || (root.WorkoutLive.isResting && WorkoutLive.isResting())) { clearInterval(iv); renderSheet(ev, resolve); } }, 1500); return; }
-      renderSheet(ev, resolve);
-    });
-  }
-  // R25 exceptions: during a live workout (not resting), while typing in an input, or while another modal/sheet is open ->
-  // the confirm card is NOT auto-opened as a sheet; a banner shows instead (the pending card follows later).
-  function nfSurfaceException() {
-    try {
-      if (root.WorkoutLive && typeof WorkoutLive.mode === 'function' && WorkoutLive.mode() === 'live' && !(root.WorkoutLive.isResting && WorkoutLive.isResting())) return true;
-      var ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')) return true;
-      if (document.querySelector('.nf-dim.on, .rsheet.on, .dp-modal.on, .routine-overlay.on, #nfbLooks, #nfStatus')) return true;   // another modal open
-    } catch (_) { }
-    return false;
+    // R25 (v6 user decision 2026-12-09): an ASK stage ALWAYS pops up as a sheet in the foreground — NO exception for a live
+    // workout or for typing. The old live-workout defer and the typing/live-workout banner fallback (nfSurfaceException) are
+    // REMOVED. Reason: the user prefers an unmissable pop-up over a banner that can be ignored. Safety (R25 a–d) is preserved
+    // because the sheet is a modal OVERLAY: it never touches the underlying input/draft/caret or the WorkoutLive timer/session
+    // (those live in the page/WorkoutLive behind the dim), and closing it restores the exact screen underneath. R25c queueing
+    // (an already-open sheet defers the next) stays via the sheetOpen gate below.
+    return new Promise(function (resolve) { renderSheet(ev, resolve); });
   }
   function renderSheet(ev, resolve) {
-    // R25: an ASK event under an exception -> banner only (not the sheet). Evaluated at SHOW time.
-    if (ev.ask && nfSurfaceException()) { banner(ev).then(function () { resolve && resolve(); }); return; }
-    if (sheetOpen) { setTimeout(function () { renderSheet(ev, resolve); }, 800); return; }
+    if (sheetOpen) { setTimeout(function () { renderSheet(ev, resolve); }, 800); return; }   // R25c: only an already-open confirm card queues the next one (never a banner, never dropped)
     sheetOpen = true;
     try { if (ev.ask && root.nfJourneyRecordShown && ev.entity) root.nfJourneyRecordShown(ev.type === 'workout' ? 'workout' : 'task', ev.entity.id, ev.stage || 't0', 'card'); } catch (_) { }   // R23: record the ask shown
     var f = ev.family; var dim = document.createElement('div'); dim.className = 'nf-dim'; dim.setAttribute('dir', 'rtl');
@@ -439,6 +429,7 @@
       // in-app parity (addendum): a TASK banner tap opens the confirm card for that exact occurrence (stage-aware),
       // never a bare screen; the tap itself changes nothing (nfOpenConfirmCard only shows the card).
       if (ev.type === 'task' && root.nfOpenConfirmCard) { root.nfOpenConfirmCard('task', id, ev.stage); return; }
+      if (ev.type === 'routine' && root.nfOpenConfirmCard) { root.nfOpenConfirmCard('routine', id, ev.stage); return; }   // R28: routine banner tap -> its own confirm card
       try { if (root.WkInbox && WkInbox.close) WkInbox.close(); } catch (_) { }
     } catch (_) { }
   }
@@ -513,19 +504,49 @@
     // Batch-2 journey = PLAIN TASK (R14) + WORKOUT (R15). Routines (recurring, non-workout) keep their legacy banner — their
     // own journey/confirm-card (task-style answers via toggleRoutineComplete) is Batch 3; routing a routine here would show
     // §3 task answers whose "בוצע" calls nfComplete('task',rid__dt) and no-ops. So: task only.
-    var jtask = p.type === 'task' && /^(primary|followup)$/.test(p.stage || '');
-    var jwk = p.type === 'workout' && /^(timetogo|repeat)$/.test(p.stage || '');
-    var jbefore = p.type === 'task' && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
-    var ask = jtask || jwk, jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
+    // Batch-3: a meeting (task flagged פגישה) carries p.meeting; its stages use MEETING labels (§3), NOT the plain-task ones.
+    var jmeeting = p.type === 'task' && p.meeting && /^(headsup|early|primary|repeat|end)$/.test(p.stage || '');
+    var jtask = p.type === 'task' && !p.meeting && /^(primary|followup)$/.test(p.stage || '');
+    var jwk = p.type === 'workout' && /^(timetogo|repeat|eve|eveningBefore|morn|morning|warmup|unlock|end)$/.test(p.stage || '');   // Batch-3: lead-up + end are journey stages too (WkBrief uses morning/eveningBefore; the inline emitter uses morn/eve)
+    var jbefore = p.type === 'task' && !p.meeting && (p.stage === 'before');   // BC-1: informational early reminder (plain task)
+    var jroutine = p.type === 'routine' && /^(primary|followup)$/.test(p.stage || '');   // R28: routine ask -> confirm sheet (existing answers/functions)
+    var jroutinePre = p.type === 'routine' && (p.stage === 'morning');   // R30: routine FIRST pre-time stage (morning heads-up) -> אני זוכר / נדחה
+    var rtPreConfirmed = jroutinePre && root.nfJourneyHasConfirm && root.nfJourneyHasConfirm('routine', p.id);
+    var jwkLead = jwk && /^(eve|eveningBefore|morn|morning|warmup|unlock)$/.test(p.stage || '');
+    // the inline emitter marks a R22-confirmed pre-stage with p.ask===false. The WkBrief path (resolved program) sets no
+    // p.ask, so for a workout LEAD-UP we also consult the journey record directly -> once confirmed, it goes informational.
+    var wkConfirmed = jwkLead && root.nfJourneyHasConfirm && root.nfJourneyHasConfirm('workout', p.id);
+    var isAsk = (p.ask !== false) && !wkConfirmed;
+    var ask = (jtask || (jwk && isAsk) || (jmeeting && isAsk)), jtype = (p.type === 'workout') ? 'workout' : 'task', A = root.nfJourneyAnswer;
     var mk = function (lbl, ans, pri, nav) { return { label: lbl, primary: !!pri, navigate: !!nav, deep: false, action: function () { A(jtype, p.id, ans, { stage: p.stage, surface: 'card' }); } }; };
     var actions;
-    if (ask && A) {
+    if (jmeeting && A && isAsk) {   // §3 meeting cards -> confirm sheet
+      actions = (p.stage === 'headsup') ? [mk('אני זוכר', 'confirm', true), mk('נדחה', 'move'), mk('בטל פגישה', 'cancelled')]
+        : (p.stage === 'early') ? [mk('עדיין בתוקף', 'confirm', true), mk('נדחה', 'move'), mk('לא בתוקף (ביטול)', 'cancelled')]
+          : (p.stage === 'end') ? [mk('הגעתי', 'arrived', true), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')]   // §3 v7: END has no "בדרך"
+            : [mk('הגעתי', 'arrived', true), mk('בדרך', 'onway'), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')];   // T0 / repeat
+      decision = true;
+    } else if (ask && A) {
       actions = jwk
-        ? [mk('להתחיל עכשיו', 'start', true, true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')]   // §3 workout T0/repeat
+        ? (jwkLead ? [mk('אני מתכונן', 'confirm', true), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')]   // §3 workout lead-up
+          : (p.stage === 'end') ? [mk('התאמנתי', 'done', true), mk('לא התאמנתי', 'notdone'), mk('נדחה', 'move')]   // §3 workout end
+            : [mk('להתחיל עכשיו', 'start', true, true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא אתאמן', 'notdone')])   // §3 workout T0/repeat
         : [mk('בוצע', 'done', true), mk("בעוד 10 דק'", 'remind'), mk('נדחה', 'move'), mk('לא בוצע', 'notdone')];                    // §3 task T0/repeat
-      decision = true;   // route to the confirm card (sheet); renderSheet falls back to a banner on the R25 exceptions
+      decision = true;   // route to the confirm card (sheet); R25: ask stages always a sheet (no banner fallback)
     } else if (jbefore && A) {
       actions = [mk('אני מטפל בזה', 'ack', true), mk('נדחה', 'move')];   // BC-1: informational banner shows the SAME buttons as its card (in-app parity); NOT an ask (banner, not sheet); tap opens the card
+    } else if (jmeeting && A) {   // informational meeting pre-stage (R22 already confirmed) -> banner; tap opens the card
+      actions = [mk('אני זוכר', 'confirm', true)];
+    } else if (jwkLead && A) {   // R22: a CONFIRMED workout lead-up -> informational banner (no ask); its tap opens the card
+      actions = [mk('אני מתכונן', 'confirm', true)];
+    } else if (jroutinePre && A && !rtPreConfirmed) {   // R30: routine FIRST pre-time stage (unconfirmed) -> ask sheet "אני זוכר / נדחה" (confirm recorded via the one answer fn)
+      actions = [{ label: 'אני זוכר', primary: true, action: function () { A('routine', p.id, 'confirm', { stage: 'morning', surface: 'card' }); } }, { label: 'נדחה', action: function () { A('routine', p.id, 'move', { stage: 'morning', surface: 'card' }); } }];
+      decision = true;
+    } else if (jroutinePre && A) {   // R30: after confirmation, a routine pre-time stage is an informational banner (tap opens the card)
+      actions = [{ label: 'אני זוכר', primary: true, action: function () { A('routine', p.id, 'confirm', { stage: 'morning', surface: 'card' }); } }];
+    } else if (jroutine && A) {   // R28/BC-2: routine at-time ask -> confirm sheet; answers via the EXISTING functions (nfComplete->toggleRoutineComplete; openPostpone), NOT the task answer fn
+      actions = [{ label: 'בוצע', primary: true, action: done }, { label: 'דחה לשעה', action: snooze }];
+      decision = true;
     } else if (p.type === 'workout') {
       if (decision) actions = [{ label: 'התחל עכשיו', primary: true, navigate: true }, { label: 'הזז למחר' }, { label: 'דלג השבוע' }];
       else actions = [{ label: 'התחל', primary: true, navigate: true }, { label: 'דחה ב-15 דק׳' }];
