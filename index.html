@@ -2997,7 +2997,10 @@ async function scheduleSmartPushNotifs(trigger){
   let journeyOk=true;
   try{
     const now=Date.now(),WIN=48*3600000;
-    const wkInst=(typeof getRoutineInstances==='function'?getRoutineInstances():[]).filter(i=>{try{const r=(routines||[]).find(x=>String(x.id)===String(i.routineId));return r&&isWorkoutRoutine(r)&&!i.completed&&!i.skipped&&+new Date(i.datetime)>now&&+new Date(i.datetime)<=now+WIN;}catch(_){return false;}});
+    // R31 fix: a session-COMPLETED occurrence (saved session, completedDates not yet written at the save-time reschedule) is
+    // NOT a "pending instance" — exclude it so a completion's cleanup is never blocked by the R3 degenerate guard; the guard
+    // still protects a genuine degenerate batch (instance due, NO session, 0 legs from a load failure).
+    const wkInst=(typeof getRoutineInstances==='function'?getRoutineInstances():[]).filter(i=>{try{const r=(routines||[]).find(x=>String(x.id)===String(i.routineId));return r&&isWorkoutRoutine(r)&&!i.completed&&!i.skipped&&!(typeof nfSessionDone==='function'&&nfSessionDone(i.routineId,i.dateStr))&&+new Date(i.datetime)>now&&+new Date(i.datetime)<=now+WIN;}catch(_){return false;}});
     if(wkInst.length>0&&appBatch.filter(n=>/^wk_/.test(n.id)).length===0)journeyOk=false;   // instances exist but journey emitted nothing -> do not sweep
   }catch(_){}
   let cal=[];try{cal=await fetchCalendarNotifs();_calCache=cal;}catch(_){cal=_calCache||[];}
