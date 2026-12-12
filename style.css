@@ -3109,3 +3109,10 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .wk-nc-timeline{display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border2)}
 .wk-nc-card.expanded .wk-nc-timeline{display:block}
 .wk-nc-tl-row{font-size:11px;color:var(--muted);padding:3px 0;line-height:1.5}
+/* R: "לא נענה" (48h+ unanswered) dot — static, muted amber outline, NO pulse. Distinct from awaiting (solid amber + pulse) and upcoming (grey). Appended (visual-freeze: no existing rule altered). */
+.nj-dot-stale .nj-dot-mark{background:transparent;border-color:oklch(0.78 0.16 72 / 0.55);color:oklch(0.78 0.16 72 / 0.85);animation:none;box-shadow:none}
+.nj-dot-stale .nj-dot-lbl{color:oklch(0.78 0.16 72 / 0.7)}
+/* Tasks-screen view toggle: פעילות | הושלמו. Segmented, always visible, RTL, fits 320px. Appended (visual-freeze). */
+.task-view-seg{display:flex;gap:6px;padding:10px 16px 0;direction:rtl}
+.tv-seg{flex:1 1 0;min-width:0;padding:9px 10px;border-radius:50px;border:1px solid var(--border2);background:var(--surface);color:var(--muted);font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation;min-height:40px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tv-seg.on{background:var(--accent);border-color:var(--accent);color:oklch(0.12 0.007 45)}

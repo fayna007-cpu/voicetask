@@ -269,12 +269,15 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
 
 <div id="oneThing"></div>
 <div id="todayPlan"></div>
+<div class="task-view-seg" role="tablist" aria-label="תצוגת משימות">
+  <button class="tv-seg on" id="tvActive" role="tab" aria-selected="true" onclick="setTaskView('active',this)">פעילות</button>
+  <button class="tv-seg" id="tvDone" role="tab" aria-selected="false" onclick="setTaskView('done',this)"><span aria-hidden="true">✓</span> הושלמו</button>
+</div>
 <div class="filters">
   <button class="f-btn on" onclick="setFilter('all',this)">הכל</button>
   <button class="f-btn" onclick="setFilter('אישי',this)"><span class="f-ico" aria-hidden="true">👤</span> אישי</button>
   <button class="f-btn" onclick="setFilter('מקצועי',this)"><span class="f-ico" aria-hidden="true">💼</span> מקצועי</button>
   <button class="f-btn" onclick="setFilter('כללי',this)"><span class="f-ico" aria-hidden="true">📌</span> כללי</button>
-  <button class="f-btn" onclick="setFilter('done',this)"><span class="f-ico" aria-hidden="true">✓</span> הושלמו</button>
 </div>
 <div class="list" id="list"></div>
 <div class="install-bar" id="installBar">
@@ -2228,7 +2231,7 @@ let customNotifs=JSON.parse(localStorage.getItem('vt_custom_notifs')||'[]');
 let routines=JSON.parse(localStorage.getItem('vt_routines')||'[]').map(r=>r.timesPerWeek!=null?r:{...r,name:r.text||r.name||'',timesPerWeek:Math.max(1,r.days?.length||3),preferredDays:r.days||[],timeWindow:'specific',specificTime:r.time||'09:00',weeklyReminderDay:-1,weeklyReminderTime:'08:00',scheduledWeeks:{}});
 let editingRoutineId=null;
 const scheduledNotifIds=new Set();
-let filter='all',deferredPrompt=null;
+let filter='all',doneView=false,deferredPrompt=null;
 let calExpanded=false,calWeekOffset=0,calSelectedDay=null;
 let calGcalOn=false,calGcalEvents=[],calGcalFetching=false,calGcalFetchWeek=null;
 let _calNowTimer=null,_editingGcalEventId=null;
@@ -3415,11 +3418,11 @@ window.nfEmitJourney=nfEmitJourney;
 window.nfJourneyGet=nfJourneyGet;window.nfJourneyResolved=nfJourneyResolved;window.nfJourneyRecordShown=nfJourneyRecordShown;
 // R24: the notification-center outcome chip for a center item — "ענית: {button label}" or "ממתין לאישור".
 function nfCenterChip(it){ try{
-  var id=String((it&&it.id)||'').split('@')[0], type=null, occ=null, meeting=false;
-  var mt=id.match(/^(mhead|mearly|mrepeat|mend|tat|task|fup_task|tmorning|overdue)_(.+)$/);   // task/meeting legs -> type task, occ=taskId
-  if(mt){ type='task'; occ=mt[2]; meeting=(typeof nfIsMeetingTask==='function')&&nfIsMeetingTask(occ); }
-  else if(/^(routine|workout|wk)_/.test(id)){ type='workout'; var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); occ=(pr[1]||'')+'__'+(pr.slice(2).join('_')||''); }
-  if(!type)return '';
+  // parse via the single shared parser so the standalone chip matches the grouped (occCard) chip for the real
+  // <type>_<occId>_<stage> ids the SW/recordCenter write (R41 fix).
+  var p=(typeof nfOccFromItemId==='function')?nfOccFromItemId((it&&it.id)||''):null;
+  if(!p)return '';
+  var type=p.type, occ=p.occId, meeting=p.meeting;
   var a=nfJourneyLatestAnswer(type,occ); if(!a){ var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000; return (it&&it.ts&&(Date.now()-it.ts>staleMs))?'לא נענה':'ממתין לאישור'; }   // R11
   var L=meeting?{confirm:'אני זוכר',confirm_valid:'עדיין בתוקף',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
         :(type==='workout')?{start:'להתחיל עכשיו',confirm:'אני מתכונן',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן',done:'התאמנתי'}
@@ -3491,6 +3494,7 @@ function nfTrackerModel(type,occId,opts){
   // display-level "closed": the occurrence has a terminal answer. Includes notarrived (a missed meeting is closed for
   // display) — a superset of nfJourneyResolved, which stays byte-identical (R44). This never feeds scheduling.
   var _last=nfJourneyLatestAnswer(type,occId), resolved=!!(_last&&/^(done|notdone|start|arrived|notarrived|cancelled)$/.test(_last.answer)), confirmed=nfJourneyHasConfirm(type,occId);
+  var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000;   // R: 48h+ unanswered = "לא נענה", not "waiting now"
   var dots=[];
   // R38: an early "תזכורת" dot ONLY if the record shows a pre-reminder leg was delivered/answered (data-driven, not hard-coded).
   var beforeShown=stagesRec.some(function(s){return s.stage==='before';}), beforeAns=ansBy['before'];
@@ -3506,17 +3510,17 @@ function nfTrackerModel(type,occId,opts){
     var dueMs=when.ms;
     var isBefore=st.off&&(st.off.beforeMin!=null||st.off.eveningBefore||st.off.morningOf);
     if(isBefore&&dueMs>=T)return;   // a lead-up that lands at/after the event is not part of this occurrence
-    var a=ansBy[st.stage], state, hh='';
+    var a=ansBy[st.stage], state, hh='', stale=false;
     if(a){ state=nfDotStateForAnswer(a.answer); hh=_nfHHfromMs(a.answeredAt||a.at); }
     else{
       var infoDelivered=!!(st.confirmable&&confirmed&&shownBy[st.stage]);
       if(infoDelivered)state='done';
       else if(resolved)state='cancelled';
-      else if(dueMs<=nowMs)state='awaiting';
+      else if(dueMs<=nowMs){ state='awaiting'; if((nowMs-dueMs)>=staleMs)stale=true; }   // past-due + 48h+ unanswered = stale (static, no pulse)
       else { state='upcoming'; hh=_nfHHfromMs(dueMs); }
     }
     dots.push({ key:st.key, stage:st.stage, label:(NF_DOT_LABELS[jkey]&&NF_DOT_LABELS[jkey][st.key])||st.key,
-      state:state, dueMs:dueMs, hh:hh, q:(NF_DOT_Q[jkey]&&NF_DOT_Q[jkey][st.key])||'' });
+      state:state, stale:stale, dueMs:dueMs, hh:hh, q:(NF_DOT_Q[jkey]&&NF_DOT_Q[jkey][st.key])||'' });
   });
   var lastLines=nfJourneyLines(type,occId), lastAnswerLine=lastLines.length?lastLines[lastLines.length-1]:'';
   return { jkey:jkey, type:type, dots:dots, resolved:resolved, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
@@ -3563,8 +3567,8 @@ function nfTrackerHtml(model,opts){
   opts=opts||{}; var mini=!!opts.mini, st=nfTrackerStatus(model,opts);
   var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'' };
   var dotsHtml=model.dots.map(function(d){
-    var cls='nj-dot nj-dot-'+d.state, lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
-    var aria=d.label+' · '+({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל'}[d.state]||'');
+    var cls='nj-dot nj-dot-'+d.state+(d.stale?' nj-dot-stale':''), lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
+    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל'}[d.state]||''));
     return '<div class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</div>';
   }).join('<span class="nj-dot-sep" aria-hidden="true"></span>');
   var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(st.main)+(st.last?('<div class="nj-status-last">'+_nfEscTxt(st.last)+'</div>'):'')+'</div>');
@@ -3639,9 +3643,21 @@ window.nfCenterOccChip=nfCenterOccChip;
 // Parse a center item id -> {type, occId, meeting} (same scheme as nfCenterChip), for R41 grouping.
 function nfOccFromItemId(id){
   id=String(id||'').split('@')[0];
-  var mt=id.match(/^(mhead|mearly|mrepeat|mend|tat|task|fup_task|tmorning|overdue)_(.+)$/);
-  if(mt){ var occ=mt[2]; return { type:'task', occId:occ, meeting:(typeof nfIsMeetingTask==='function')&&nfIsMeetingTask(occ) }; }
-  if(/^(routine|workout|wk)_/.test(id)){ var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); return { type:'workout', occId:(pr[1]||'')+'__'+(pr.slice(2).join('_')||''), meeting:false }; }
+  var _mtg=function(o){ return (typeof nfIsMeetingTask==='function')&&nfIsMeetingTask(o); };
+  // closed set of journey stage suffixes (task/meeting + routine + workout) — used to strip a trailing stage token.
+  var STAGE=/_(headsup|early|primary|repeat|end|followup|morning|overdue|eve|morn|warmup|unlock|timetogo|rescue|t0)$/;
+  // (1) the id format BOTH the SW push handler (sw.js) and recordCenter() write to the center: <type>_<occId>_<stage>
+  //     (+ optional @schedAt, already stripped above). occId may itself contain "__" (routine/workout). Strip leading
+  //     type token + trailing stage token so every stage of one occurrence maps to the SAME occId → one group (R41).
+  var mc=id.match(/^(task|routine|workout)_(.+)$/);
+  if(mc){ var ty=mc[1], occ=mc[2].replace(STAGE,'').replace(/_$/,'');
+    if(ty==='task') return { type:'task', occId:occ, meeting:_mtg(occ) };
+    return { type:'workout', occId:occ, meeting:false };   // routine + workout occurrences both read via the workout tracker key (unchanged routing)
+  }
+  // (2) legacy push-leg ids (deep links / rows written before the <type>_ scheme)
+  var mt=id.match(/^(mhead|mearly|mrepeat|mend|tat|fup_task|tmorning|overdue)_(.+)$/);
+  if(mt){ var occ2=mt[2]; return { type:'task', occId:occ2, meeting:_mtg(occ2) }; }
+  if(/^wk_/.test(id)){ var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); return { type:'workout', occId:(pr[1]||'')+'__'+(pr.slice(2).join('_')||''), meeting:false }; }
   return null;
 }
 window.nfOccFromItemId=nfOccFromItemId;
@@ -5071,8 +5087,23 @@ function removeBpImage(){
   const inp=document.getElementById('bpItemImageInput');
   if(inp)inp.value='';
 }
-function clearDone(){tasks=tasks.filter(x=>!x.completed);save();render();toast('הושלמו נוקו')}
+function clearDone(){
+  const n=tasks.filter(x=>x.completed).length;
+  if(!n){toast('אין משימות שהושלמו');return;}
+  if(!confirm('למחוק '+n+' משימות שהושלמו?'))return;
+  tasks=tasks.filter(x=>!x.completed);save();render();toast('הושלמו נוקו');
+}
 function setFilter(f,btn){filter=f;document.querySelectorAll('.f-btn').forEach(b=>b.classList.remove('on'));btn.classList.add('on');render()}
+// Tasks-screen view toggle: "פעילות" (active list, today's behavior) | "הושלמו" (completed/cancelled occurrences).
+function setTaskView(v,btn){
+  doneView=(v==='done');
+  var fa=document.getElementById('tvActive'),fd=document.getElementById('tvDone');
+  if(fa){fa.classList.toggle('on',!doneView);fa.setAttribute('aria-selected',String(!doneView));}
+  if(fd){fd.classList.toggle('on',doneView);fd.setAttribute('aria-selected',String(doneView));}
+  var fb=document.querySelector('.filters'); if(fb)fb.style.display=doneView?'none':'';   // categories don't apply to history
+  render();
+}
+window.setTaskView=setTaskView;
 function updateBadge(){
   const count=tasks.filter(t=>!t.completed).length;
   document.getElementById('badge').textContent=count+' פעילות';
@@ -5299,13 +5330,14 @@ function render(){
   const homeRoutines=homeRoutineInstances(routineInstances);
   // R37: a cancelled meeting ("בוטל") is a RESOLVED occurrence — it leaves the active list and lives in the history ("done") view with its journey, like a completed one.
   const _resolved=t=>t.completed||t.meetingStatus==='cancelled';
-  let taskList=filter==='done'
-    ?tasks.filter(_resolved).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
+  const _newestFirst=(a,b)=>new Date(b.datetime)-new Date(a.datetime);   // history view: newest first
+  let taskList=doneView
+    ?tasks.filter(_resolved).sort(_newestFirst)
     :filter==='all'
       ?tasks.filter(t=>!_resolved(t)).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
       :tasks.filter(t=>t.category===filter&&!_resolved(t)).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime));
-  let routineList=filter==='done'
-    ?routineInstances.filter(r=>r.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
+  let routineList=doneView
+    ?routineInstances.filter(r=>r.completed).sort(_newestFirst)
     :filter==='all'
       ?homeRoutines
       :homeRoutines.filter(r=>r.category===filter);
@@ -5323,7 +5355,7 @@ function render(){
   // Section 0: Open bills (above tasks)
   html+=renderBillsSection();
   // Section 1: Regular tasks
-  if(taskList.length||filter==='all'||filter==='done'){
+  if(taskList.length||filter==='all'||doneView){
     const countBadge=taskList.length?`<span class="section-count">${taskList.length}</span>`:'';
     html+=`<div class="task-section">
 <div class="section-hdr">
@@ -5332,7 +5364,7 @@ function render(){
     <span class="section-hdr-title">משימות שוטפות</span>
     ${countBadge}
   </div>
-  ${filter!=='done'?`<button class="sec-btn" onclick="clearDone()"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>נקה הושלמו</button>`:''}
+  ${doneView?`<button class="sec-btn" onclick="clearDone()"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>נקה הושלמו</button>`:''}
 </div>`;
     if(taskList.length){
       html+=`<div class="section-cards">${taskList.map(renderTaskCard).join('')}</div>`;
