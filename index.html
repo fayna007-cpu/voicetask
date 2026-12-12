@@ -823,6 +823,13 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
           <input class="rfi" id="qaddTime" type="time" oninput="QAdd.onField('time')">
         </div>
       </div>
+      <div class="rfield edit-meeting-row" id="qaddMeetingRow">
+        <label class="edit-meeting-toggle"><input type="checkbox" id="qaddMeeting" onchange="QAdd.toggleMeeting()"> פגישה</label>
+        <div class="edit-dur-chips" id="qaddDurChips" style="display:none">
+          <button type="button" class="dur-chip" data-d="30" onclick="QAdd.setDur(30,this)">30</button><button type="button" class="dur-chip on" data-d="60" onclick="QAdd.setDur(60,this)">60</button><button type="button" class="dur-chip" data-d="90" onclick="QAdd.setDur(90,this)">90</button><button type="button" class="dur-chip" data-d="120" onclick="QAdd.setDur(120,this)">120</button>
+        </div>
+        <span class="qadd-range" id="qaddRange" style="font-size:12px;color:var(--muted)"></span>
+      </div>
       <button class="rform-save" onclick="QAdd.save()">שמור משימה</button>
     </div>
   </div>
@@ -1971,8 +1978,10 @@ function _v2RouteAction(action,type,id,stage){
   // R12/BC-1: a TASK push/banner/center tap opens the confirm card for that exact occurrence (stage-aware: the
   // informational before-reminder shows "אני מטפל בזה"/"נדחה"; at-time/follow-up show בוצע/בעוד 10 דק'/נדחה/לא בוצע).
   // A missing/done task -> Home, no side effects. The tap itself never completes/postpones/changes anything.
-  if(action==='open'&&type==='task'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('task',id,stage); }catch(_){} return true; }
-  if(action==='open'&&type==='routine'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('routine',id,stage); }catch(_){} return true; }   // R28: routine tap -> its own confirm card
+  // R36: return WHETHER the card actually opened (not an unconditional true) so a cold-boot deep link can retry until the
+  // item has loaded; a missing/done item -> nfOpenConfirmCard false -> caller falls back to Home (R12), the retry gives up.
+  if(action==='open'&&type==='task'){ try{ return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('task',id,stage)===true; }catch(_){ return false; } }
+  if(action==='open'&&type==='routine'){ try{ return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('routine',id,stage)===true; }catch(_){ return false; } }   // R28: routine tap -> its own confirm card
   // BC-1 (Batch 3): a WORKOUT journey push tap lands on the CONFIRM CARD of that occurrence (stage-aware: lead-up אני מתכונן…;
   // T0/repeat להתחיל עכשיו… whose primary button then opens the START screen; end התאמנתי…). The card is the journey surface;
   // a done/missing occurrence -> nfOpenConfirmCard returns false and we fall through to the ready/start screen.
@@ -2030,12 +2039,20 @@ async function notifV2HandleUrlAction(){
     }
     if(!action||!type||!id){console.log('[v2:handleUrl] no pending deep link');return;}
 
-    // Clear both sources so refresh/relaunch doesn't re-trigger.
+    // Clear the URL so a refresh doesn't re-trigger (the IDB record is cleared only AFTER the card actually opens, below).
     try{history.replaceState({},'',location.pathname);}catch(_){}
-    try{await notifStateDelete('meta:pendingDeepLink');}catch(_){}
 
+    // R36: on a COLD launch the target item (tasks/routines) can still be loading when this fires. The old code deleted the
+    // pending record and fired _v2RouteAction once — if the item was not ready (or the app was mid-boot), nfOpenConfirmCard
+    // returned false and the deep link was lost with NO card (the 15:05 heads-up defect). Now: retry a few times until the
+    // card opens, and clear the pending record only on success (or after the retries run out). Fixes ALL stages, cold.
     console.log('[v2:handleUrl] routing (source='+source+')');
-    setTimeout(()=>{try{_v2RouteAction(action,type,id,stage);}catch(e){console.error('[v2:handleUrl] route failed',e);}},0);
+    let _tries=0;
+    const _route=()=>{ let okOpened=false; try{ okOpened=_v2RouteAction(action,type,id,stage)===true; }catch(e){ console.error('[v2:handleUrl] route failed',e); okOpened=true; }   // a thrown route is not retried
+      if(okOpened){ try{notifStateDelete('meta:pendingDeepLink');}catch(_){} return; }
+      if(++_tries<12){ setTimeout(_route,250); return; }   // ~3s of 250ms retries while the item loads on a cold boot
+      try{notifStateDelete('meta:pendingDeepLink');}catch(_){} };   // give up after ~3s; the record is at most 60s old anyway
+    setTimeout(_route,0);
   }catch(e){console.error('[v2:handleUrl] failed',e);}
 }
 
@@ -2088,6 +2105,13 @@ if('serviceWorker' in navigator){
     // V53: SW showed a system push while the client is open -> mark that event shown so the client
     // does NOT also surface an in-app card for the same id (center dedup is by the shared id).
     if(m.type==='VT_NOTIF_SHOWN'&&m.id){ try{window.Notify&&Notify.ledger.mark(m.id,'shown');}catch(_){} return; }
+    // R25/R34 FIX: a foreground ASK push -> open the confirm SHEET over whatever is on screen (quick-add, a focused input,
+    // the edit sheet, a live workout). nfOpenConfirmCard -> Notify.sheet bypasses the ledger 'shown' dedup that otherwise
+    // left only the system banner. Self-gates: it returns false for a resolved/completed occurrence. One sheet per stage.
+    if(m.type==='VT_NOTIF_ASK'&&m.payload&&document.visibilityState==='visible'){
+      try{ var p=m.payload; if(p.ask&&typeof nfOpenConfirmCard==='function'){ var k=p.type+':'+p.id+':'+(p.stage||''); window.__nfAskOpened=window.__nfAskOpened||{}; if(!window.__nfAskOpened[k]){ if(nfOpenConfirmCard(p.type,p.id,p.stage)===true)window.__nfAskOpened[k]=1; } } }catch(e){console.error('[notif v2] foreground ask-sheet failed',e);}
+      return;
+    }
     // Warm-client deep-link path — fired when user taps a notification while
     // the app is running (foreground OR minimized). SW also called focus()
     // and possibly client.navigate(), but the router runs regardless so the
@@ -3336,7 +3360,7 @@ function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); retur
 function nfJourneyReAskMs(type,id){ var a=nfJourneyLatestAnswer(type,id); return (a&&(a.answer==='remind'||a.answer==='onway'))?((a.answeredAt||a.at)+NF_CFG.reAskMin*60000):null; }
 window.nfJourneyReAskMs=nfJourneyReAskMs;
 // R22: the occurrence already has a pre-event confirmation (אני זוכר / אני מתכונן) -> remaining pre-stages go informational.
-function nfJourneyHasConfirm(type,id){ var r=nfJourneyGet(type,id); return !!(r&&r.stages&&r.stages.some(function(s){return s.kind==='answer'&&s.answer==='confirm';})); }
+function nfJourneyHasConfirm(type,id){ var r=nfJourneyGet(type,id); return !!(r&&r.stages&&r.stages.some(function(s){return s.kind==='answer'&&(s.answer==='confirm'||s.answer==='confirm_valid');})); }   // R22: אני זוכר OR עדיין בתוקף both confirm the occurrence
 window.nfJourneyHasConfirm=nfJourneyHasConfirm;
 // A task flagged as a meeting (R17). One place to ask.
 function nfIsMeetingTask(id){ try{ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); return !!(t&&t.meeting); }catch(_){ return false; } }
@@ -3397,7 +3421,7 @@ function nfCenterChip(it){ try{
   else if(/^(routine|workout|wk)_/.test(id)){ type='workout'; var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); occ=(pr[1]||'')+'__'+(pr.slice(2).join('_')||''); }
   if(!type)return '';
   var a=nfJourneyLatestAnswer(type,occ); if(!a){ var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000; return (it&&it.ts&&(Date.now()-it.ts>staleMs))?'לא נענה':'ממתין לאישור'; }   // R11
-  var L=meeting?{confirm:'אני זוכר',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
+  var L=meeting?{confirm:'אני זוכר',confirm_valid:'עדיין בתוקף',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
         :(type==='workout')?{start:'להתחיל עכשיו',confirm:'אני מתכונן',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן',done:'התאמנתי'}
         :{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע',ack:'אני מטפל בזה'};
   return 'ענית: '+(L[a.answer]||a.answer);
@@ -3414,7 +3438,8 @@ function nfJourneyLines(type,id){
             ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh,
             // §4b Batch 3 lines
             confirm_meeting:'אישרת שאתה זוכר · '+hh, confirm_workout:'אישרת שאתה מתכונן · '+hh,
-            arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh, onway:'ביקשת תזכורת חוזרת · '+hh };
+            arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh,
+            confirm_valid:'אישרת שהפגישה בתוקף · '+hh, onway:'דיווחת שאתה בדרך · '+hh };   // §4b v8 (Batch 3.1): עדיין בתוקף / בדרך
     var key=s.answer;
     if(type==='workout'&&s.answer==='notdone')key='wk_notdone';
     else if(s.answer==='confirm')key=(type==='workout')?'confirm_workout':'confirm_meeting';   // זוכר (meeting) vs מתכונן (workout)
@@ -3423,6 +3448,234 @@ function nfJourneyLines(type,id){
   return out;
 }
 window.nfJourneyLines=nfJourneyLines;
+// ===================================================================================================
+// BATCH 4 (R38–R44): LIVE JOURNEY TRACKER — DISPLAY ONLY. Pure read of NF_JOURNEY + the journey record.
+// NOTHING here schedules, uploads, answers, cancels or completes (R44). All new functions; the protected
+// set (buildSmartPushBatch, nfEnrich, batchToEvent, nfJourneyAnswer, nfEmitJourney, nfMissedScan,
+// nfReconcileCompletions) is byte-identical. Dots/states/labels are DERIVED from NF_JOURNEY data and the
+// record (R38: no per-type hard-coded rendering); only the label/question text is a §4c lookup table.
+// ===================================================================================================
+// §4c stage dot labels, keyed by NF_JOURNEY stage key (exact spec text).
+const NF_DOT_LABELS={
+  meeting:{ before:'תזכורת', headsup:'חימום', early:'אישור', t0:'שעה', repeat:'חזרה', end:'סיום' },
+  workout:{ eveningBefore:'ערב לפני', morning:'בוקר', warmup:'חימום', unlock:'התכוננות', t0:'התחלה', repeat:'חזרה', end:'סיום' },
+  task:{ before:'תזכורת', t0:'שעה', followup:'מעקב' }
+};
+// §4 body question per stage (used by the §4c status line {q}). Verbatim from section 4.
+const NF_DOT_Q={
+  meeting:{ headsup:'אשר שאתה זוכר', early:'עדיין בתוקף?', t0:'האם זה מתקיים?', repeat:'האם זה מתקיים?', end:'האם זה קרה?' },
+  workout:{ eveningBefore:'מתכונן?', morning:'מתכונן?', warmup:'מתכונן?', unlock:'מתכונן?', t0:'לחץ כדי להתחיל את האימון', repeat:'להתחיל, לדחות או לבטל?', end:'האם התאמנת?' },
+  task:{ t0:'האם בוצע?', followup:'האם בוצע?' }
+};
+// map an answer code -> a dot STATE class. "answered" (incl. non-terminal confirm/ack/remind/onway/move) = DONE.
+function nfDotStateForAnswer(ans){
+  if(ans==='notdone'||ans==='notarrived')return 'negative';
+  if(ans==='cancelled')return 'cancelled';
+  return 'done';   // done/arrived/start/confirm/confirm_valid/ack/remind/onway/move = answered -> green
+}
+// which NF_JOURNEY key applies to this occurrence.
+function nfJkeyFor(type,meeting){ return (type==='workout')?'workout':(meeting?'meeting':'task'); }
+// Build the ordered dot model for one occurrence. opts: {T (ms), durationMin, wkClock, nowMs, meeting}.
+// Returns {jkey, dots:[{key,stage,label,state,dueMs,hh,q}], resolved, lastAnswerLine}. No storage, no side effects.
+function nfTrackerModel(type,occId,opts){
+  opts=opts||{}; var meeting=!!opts.meeting, jkey=nfJkeyFor(type,meeting), J=NF_JOURNEY[jkey]; if(!J)return null;
+  var T=opts.T, durationMin=opts.durationMin, wkClock=opts.wkClock||null, nowMs=(opts.nowMs!=null?opts.nowMs:Date.now());
+  if(T==null)return null;
+  var rec=nfJourneyGet(type,occId), stagesRec=(rec&&rec.stages)||[];
+  // latest answer per stage, earliest "shown" per stage
+  var ansBy={}, shownBy={};
+  stagesRec.forEach(function(s){
+    if(s.kind==='answer')ansBy[s.stage]=s;
+    else if(s.kind==='shown'&&shownBy[s.stage]==null)shownBy[s.stage]=s;
+  });
+  // display-level "closed": the occurrence has a terminal answer. Includes notarrived (a missed meeting is closed for
+  // display) — a superset of nfJourneyResolved, which stays byte-identical (R44). This never feeds scheduling.
+  var _last=nfJourneyLatestAnswer(type,occId), resolved=!!(_last&&/^(done|notdone|start|arrived|notarrived|cancelled)$/.test(_last.answer)), confirmed=nfJourneyHasConfirm(type,occId);
+  var dots=[];
+  // R38: an early "תזכורת" dot ONLY if the record shows a pre-reminder leg was delivered/answered (data-driven, not hard-coded).
+  var beforeShown=stagesRec.some(function(s){return s.stage==='before';}), beforeAns=ansBy['before'];
+  if(beforeShown||beforeAns){
+    dots.push({ key:'before', stage:'before', label:(NF_DOT_LABELS[jkey]&&NF_DOT_LABELS[jkey].before)||'תזכורת',
+      state: beforeAns?nfDotStateForAnswer(beforeAns.answer):(resolved?'cancelled':'done'), dueMs:null, hh:'', q:'' });
+  }
+  var offMin=opts.offMin||null;
+  J.stages.forEach(function(st){
+    var _off=st.off;
+    if(offMin&&_off&&_off.beforeMin!=null&&offMin[st.key]!=null)_off=Object.assign({},_off,{beforeMin:offMin[st.key]});
+    var when=nfStageTimeMs(_off,T,durationMin,wkClock); if(!when)return;   // structural skip (heads-up skip rule)
+    var dueMs=when.ms;
+    var isBefore=st.off&&(st.off.beforeMin!=null||st.off.eveningBefore||st.off.morningOf);
+    if(isBefore&&dueMs>=T)return;   // a lead-up that lands at/after the event is not part of this occurrence
+    var a=ansBy[st.stage], state, hh='';
+    if(a){ state=nfDotStateForAnswer(a.answer); hh=_nfHHfromMs(a.answeredAt||a.at); }
+    else{
+      var infoDelivered=!!(st.confirmable&&confirmed&&shownBy[st.stage]);
+      if(infoDelivered)state='done';
+      else if(resolved)state='cancelled';
+      else if(dueMs<=nowMs)state='awaiting';
+      else { state='upcoming'; hh=_nfHHfromMs(dueMs); }
+    }
+    dots.push({ key:st.key, stage:st.stage, label:(NF_DOT_LABELS[jkey]&&NF_DOT_LABELS[jkey][st.key])||st.key,
+      state:state, dueMs:dueMs, hh:hh, q:(NF_DOT_Q[jkey]&&NF_DOT_Q[jkey][st.key])||'' });
+  });
+  var lastLines=nfJourneyLines(type,occId), lastAnswerLine=lastLines.length?lastLines[lastLines.length-1]:'';
+  return { jkey:jkey, type:type, dots:dots, resolved:resolved, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
+}
+window.nfTrackerModel=nfTrackerModel;
+// §4c STATUS LINE (R39): one plain-Hebrew sentence + the last answer line. Never the bare "ממתין לאישור".
+function nfTrackerStatus(model,opts){
+  if(!model)return {main:'',last:''};
+  opts=opts||{}; var nowMs=(opts.nowMs!=null?opts.nowMs:Date.now()), dots=model.dots||[], n=dots.length;
+  var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000;
+  var last=model.lastAnswerLine||'';
+  // resolved outcomes first — driven by the LATEST terminal ANSWER (not by struck later-stage dots).
+  if(model.resolved){
+    var ans=model.lastAnswer;
+    if(ans==='notarrived'||ans==='notdone')return {main:'סימנת: '+nfBtnLabel(model.jkey,null,'negative'),last:last};
+    if(ans==='cancelled')return {main:'בוטל',last:last};
+    return {main:'הושלם · '+last,last:''};   // done/arrived/start -> completed; last answer folded into main (§4c)
+  }
+  // the current AWAITING ask = the latest past-due unanswered ask
+  var awaiting=null; dots.forEach(function(d){ if(d.state==='awaiting'&&(awaiting==null||d.dueMs>=awaiting.dueMs))awaiting=d; });
+  if(awaiting){
+    var idx=dots.indexOf(awaiting)+1;
+    if(awaiting.dueMs!=null&&(nowMs-awaiting.dueMs)>=staleMs)return {main:'לא נענה · לא ענית על: '+awaiting.q,last:last};
+    return {main:'שלב '+idx+' מתוך '+n+' · מחכה לתשובה שלך: '+awaiting.q,last:last};
+  }
+  // next upcoming
+  var up=null; dots.forEach(function(d){ if(d.state==='upcoming'&&(up==null||d.dueMs<up.dueMs))up=d; });
+  if(up)return {main:'הבא: '+up.hh+' · '+up.label,last:last};
+  // nothing pending/upcoming: an informational pre-stage confirmed earlier
+  if(last)return {main:'תזכורת · '+last,last:''};
+  return {main:'',last:''};
+}
+window.nfTrackerStatus=nfTrackerStatus;
+// map a negative stage to its button label (§4c "סימנת: {button label}").
+function nfBtnLabel(jkey,stage,kind){
+  if(jkey==='workout')return 'לא אתאמן';
+  if(jkey==='meeting')return 'לא הגעתי';
+  return 'לא בוצע';
+}
+function nfDotStateForAnswer_isAnsweredCancel(model,d){ return d.stage!=null; }   // a cancelled dot that carries a stage = an explicit בוטל answer
+// HTML for the dot row + status line (R38/R39/R40). Shared by the home card and the center mini-tracker.
+function nfTrackerHtml(model,opts){
+  if(!model||!model.dots||!model.dots.length)return '';
+  opts=opts||{}; var mini=!!opts.mini, st=nfTrackerStatus(model,opts);
+  var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'' };
+  var dotsHtml=model.dots.map(function(d){
+    var cls='nj-dot nj-dot-'+d.state, lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
+    var aria=d.label+' · '+({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל'}[d.state]||'');
+    return '<div class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</div>';
+  }).join('<span class="nj-dot-sep" aria-hidden="true"></span>');
+  var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(st.main)+(st.last?('<div class="nj-status-last">'+_nfEscTxt(st.last)+'</div>'):'')+'</div>');
+  return '<div class="nj-tracker'+(mini?' nj-tracker-mini':'')+'" dir="rtl" aria-label="מסע ההתראה"><div class="nj-dots" role="list">'+dotsHtml+'</div>'+statusHtml+'</div>';
+}
+window.nfTrackerHtml=nfTrackerHtml;
+function _nfEscTxt(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+function _nfAttr(s){ return _nfEscTxt(s); }
+// Convenience: build the tracker HTML for a task/meeting from the task object (home card).
+function nfTaskTrackerHtml(task,opts){
+  try{
+    if(!task||!task.datetime)return '';
+    var T=+new Date(task.datetime); if(!isFinite(T))return '';
+    var m=nfTrackerModel('task',task.id,{T:T,durationMin:(task.durationMin!=null?task.durationMin:(task.meeting?NF_CFG.meetingDefaultDurationMin:undefined)),meeting:!!task.meeting,nowMs:(opts&&opts.nowMs)});
+    return nfTrackerHtml(m,opts);
+  }catch(_){ return ''; }
+}
+window.nfTaskTrackerHtml=nfTaskTrackerHtml;
+// Convenience: build the tracker HTML for a workout routine occurrence (home card). Occurrence key = rid__<instance.dt>.
+function nfWorkoutTrackerHtml(r,inst,opts){
+  try{
+    if(!r||!inst)return '';
+    var T=+new Date(inst.datetime||inst.dt); if(!isFinite(T))return '';
+    var _wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
+    var dur=(inst.duration!=null?inst.duration:(r.durationMin!=null?r.durationMin:(r.duration!=null?r.duration:NF_CFG.workoutEndDefaultDurationMin)));
+    var offMin={ warmup:(_wk.warmup!=null?+_wk.warmup:NF_CFG.workoutWarmupBeforeMin), unlock:(r.wkUnlockMin!=null?+r.wkUnlockMin:NF_CFG.workoutUnlockBeforeMin) };
+    var wkClock={morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')};
+    var cands=[String(r.id)+'__'+(inst.dt||''),String(r.id)+'__'+(inst.datetime||''),String(r.id)+'__'+(inst.dateStr||'')];
+    var occId=cands.find(function(c){ return c.slice(-2)!=='__'&&nfJourneyGet('workout',c); })||(String(r.id)+'__'+(inst.dt||inst.datetime||inst.dateStr||''));
+    var m=nfTrackerModel('workout',occId,{T:T,durationMin:dur,wkClock:wkClock,offMin:offMin,meeting:false,nowMs:(opts&&opts.nowMs)});
+    return nfTrackerHtml(m,opts);
+  }catch(_){ return ''; }
+}
+window.nfWorkoutTrackerHtml=nfWorkoutTrackerHtml;
+// §4c center timeline: one line per stage "{hh} · {lbl} · {delivery} · {answer or ממתין}".
+// delivery: "נשלחה" (push receipt) / "הוצגה" (in-app) ; opened: "נפתחה"; else per spec the user can tell apart.
+function nfTrackerTimeline(type,occId,opts){
+  var m=nfTrackerModel(type,occId,opts); if(!m)return [];
+  var rec=nfJourneyGet(type,occId), stagesRec=(rec&&rec.stages)||[];
+  var shownBy={}, openedBy={}, ansBy={};
+  stagesRec.forEach(function(s){
+    if(s.kind==='shown'&&shownBy[s.stage]==null)shownBy[s.stage]=s;
+    else if(s.kind==='opened'&&openedBy[s.stage]==null)openedBy[s.stage]=s;
+    else if(s.kind==='answer')ansBy[s.stage]=s;
+  });
+  return m.dots.map(function(d){
+    var shown=shownBy[d.stage], opened=openedBy[d.stage], a=ansBy[d.stage];
+    var delivery = shown?((shown.surface==='banner'||shown.surface==='sheet'||shown.surface==='inapp')?'הוצגה':'נשלחה'):'';
+    var openPart = opened?'נפתחה':(shown?'לא נפתחה':'');
+    var deliv = delivery?(delivery+(openPart?(' · '+openPart):'')):(openPart||'');
+    var ans = a?nfTrackerAnswerLabel(m.jkey,a.answer):(d.state==='upcoming'?'':'ממתין');
+    var hh = d.hh || (d.dueMs!=null?_nfHHfromMs(d.dueMs):'');
+    return { stage:d.stage, label:d.label, line: hh+' · '+d.label+(deliv?(' · '+deliv):'')+' · '+(ans||'ממתין') };
+  });
+}
+window.nfTrackerTimeline=nfTrackerTimeline;
+function nfTrackerAnswerLabel(jkey,ans){
+  var L=(jkey==='meeting')?{confirm:'אני זוכר',confirm_valid:'עדיין בתוקף',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
+      :(jkey==='workout')?{start:'להתחיל עכשיו',confirm:'אני מתכונן',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן',done:'התאמנתי'}
+      :{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע',ack:'אני מטפל בזה'};
+  return 'ענית: '+(L[ans]||ans);
+}
+// R41 center per-occurrence status chip (§4c Center row chips).
+function nfCenterOccChip(type,occId,opts){
+  var m=nfTrackerModel(type,occId,opts); if(!m)return 'ממתין לתשובה';
+  if(m.resolved){ return (m.lastAnswer==='cancelled')?'בוטל':'הושלם'; }   // §4c center chips (closed occurrence)
+  var a=nfJourneyLatestAnswer(type,occId);
+  if(a)return 'ענית: '+nfTrackerAnswerLabel(m.jkey,a.answer).replace(/^ענית: /,'');
+  return 'ממתין לתשובה';
+}
+window.nfCenterOccChip=nfCenterOccChip;
+// Parse a center item id -> {type, occId, meeting} (same scheme as nfCenterChip), for R41 grouping.
+function nfOccFromItemId(id){
+  id=String(id||'').split('@')[0];
+  var mt=id.match(/^(mhead|mearly|mrepeat|mend|tat|task|fup_task|tmorning|overdue)_(.+)$/);
+  if(mt){ var occ=mt[2]; return { type:'task', occId:occ, meeting:(typeof nfIsMeetingTask==='function')&&nfIsMeetingTask(occ) }; }
+  if(/^(routine|workout|wk)_/.test(id)){ var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); return { type:'workout', occId:(pr[1]||'')+'__'+(pr.slice(2).join('_')||''), meeting:false }; }
+  return null;
+}
+window.nfOccFromItemId=nfOccFromItemId;
+// Look up the occurrence's scheduling meta (start T, duration, wkClock, meeting) from the live entities, for the
+// center mini-tracker/timeline (R41). Returns null if the entity is gone. DISPLAY ONLY.
+function nfOccMeta(type,occId,meetingHint){
+  try{
+    if(type==='task'){
+      var t=(tasks||[]).find(function(x){return String(x.id)===String(occId);}); if(!t||!t.datetime)return null;
+      return { T:+new Date(t.datetime), durationMin:(t.durationMin!=null?t.durationMin:(t.meeting?NF_CFG.meetingDefaultDurationMin:undefined)), wkClock:null, meeting:!!t.meeting };
+    }
+    var p=String(occId).split('__'), rid=p[0], dt=p.slice(1).join('__');
+    var r=(routines||[]).find(function(x){return String(x.id)===String(rid);}); if(!r)return null;
+    var _wk=(window.WorkoutHome&&WorkoutHome.readNotif)?WorkoutHome.readNotif():{};
+    var dur=(r.durationMin!=null?r.durationMin:(r.duration!=null?r.duration:NF_CFG.workoutEndDefaultDurationMin));
+    return { T:+new Date(dt), durationMin:dur, wkClock:{morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')},
+      offMin:{ warmup:(_wk.warmup!=null?+_wk.warmup:NF_CFG.workoutWarmupBeforeMin), unlock:(r.wkUnlockMin!=null?+r.wkUnlockMin:NF_CFG.workoutUnlockBeforeMin) }, meeting:false };
+  }catch(_){ return null; }
+}
+window.nfOccMeta=nfOccMeta;
+// R41 one-call builder for the center: given a parsed occurrence, return {chip, tracker, timeline, title, range, type, meeting}.
+function nfCenterOcc(type,occId,meeting,nowMs){
+  var meta=nfOccMeta(type,occId,meeting); var opts=meta?{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,nowMs:nowMs}:{T:null,meeting:meeting,nowMs:nowMs};
+  var mdl=meta?nfTrackerModel(type,occId,opts):null;
+  var range=''; if(meta&&meta.T){ var s=new Date(meta.T), e=new Date(meta.T+((meta.durationMin!=null?meta.durationMin:NF_CFG.meetingDefaultDurationMin)*60000)); var f=function(d){return _nfHHfromMs(+d);}; range=f(s)+'–'+f(e); }
+  return { chip:(meta?nfCenterOccChip(type,occId,opts):(nfJourneyLatestAnswer(type,occId)?nfCenterOccChip(type,occId,{T:Date.now()}):'ממתין לתשובה')),
+           tracker:(mdl?nfTrackerHtml(mdl,{mini:true,nowMs:nowMs}):''),
+           timeline:(meta?nfTrackerTimeline(type,occId,opts):[]),
+           range:range, meeting:(meta?meta.meeting:meeting) };
+}
+window.nfCenterOcc=nfCenterOcc;
+// record that a stage card/sheet was OPENED (R41 openedAt). Display-support only; not in the R44 protected set.
+function nfJourneyRecordOpened(type,id,stage){ try{ var r=nfJourneyGet(type,id); if(r&&r.stages&&r.stages.some(function(s){return s.kind==='opened'&&s.stage===stage;}))return; nfJourneyRecord(type,id,{kind:'opened',stage:stage,openedAt:Date.now()}); }catch(_){} }
+window.nfJourneyRecordOpened=nfJourneyRecordOpened;
 // cancel every push/in-app leg of an occurrence (R8 "cancel obsolete legs"); optional keepT0 for the re-ask.
 function nfJourneyStageIds(type,id,keepT0){
   var ids;
@@ -3441,6 +3694,7 @@ function nfJourneyAnswer(type,id,answer,opts){
       // R18/R22 MEETING answers. Store under 'task' (same record), meeting-specific semantics.
       var mt=(tasks||[]).find(function(x){return String(x.id)===String(id);});
       if(answer==='confirm'){ nfJourneyRecordAnswer('task',id,stage,'confirm'); }   // "אני זוכר" — NOT terminal; later pre-stages go informational (R22)
+      else if(answer==='confirm_valid'){ nfJourneyRecordAnswer('task',id,stage,'confirm_valid'); }   // "עדיין בתוקף" (T-30) — a confirmation too (R22/R35), line "אישרת שהפגישה בתוקף"
       else if(answer==='arrived'){ nfComplete('task',id); nfJourneyRecordAnswer('task',id,stage,'arrived'); nfCancelOccurrence('task',id); }   // happened -> terminal, like task 'done'
       else if(answer==='notarrived'){ if(mt){ mt.notDone=true; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'notarrived'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // the ONLY path to "missed" for a meeting
       else if(answer==='cancelled'){ if(mt){ mt.meetingStatus='cancelled'; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'cancelled'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // "בטל פגישה"/"לא בתוקף" -> kept in history, NOT done, NOT missed
@@ -3481,13 +3735,14 @@ function nfOpenConfirmCard(type,id,stage){
     if(!(window.Notify&&Notify.sheet&&window.nfJourneyAnswer))return false;
     var nm='';
     if(type==='task'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(!t||t.completed||t.notDone||t.meetingStatus==='cancelled')return false; nm=t.text||''; }
+    try{ if(typeof nfJourneyRecordOpened==='function')nfJourneyRecordOpened(type,id,stage||(type==='task'&&t&&t.meeting?'primary':'t0')); }catch(_){}   // R41: openedAt (display-only; not in the R44 protected set)
     var A=window.nfJourneyAnswer, mk=function(l,a,pri){return {label:l,primary:!!pri,deep:false,action:function(){A(type,id,a,{stage:stage||'t0',surface:'card'});}};};
     var actions, title, body;
     if(type==='task'&&t&&t.meeting){   // R18 MEETING confirm cards (§3 labels per stage)
       var mp={type:'task',id:id,stage:stage||'primary',meeting:true}, jt=(typeof nfJourneyText==='function')?nfJourneyText(mp):null;
       var confirmed=(typeof nfJourneyHasConfirm==='function')&&nfJourneyHasConfirm('task',id);
       if(stage==='headsup'){ actions=[mk('אני זוכר','confirm',true),mk('נדחה','move'),mk('בטל פגישה','cancelled')]; }
-      else if(stage==='early'){ actions=confirmed?[]:[mk('עדיין בתוקף','confirm',true),mk('נדחה','move'),mk('לא בתוקף (ביטול)','cancelled')]; }   // §3: already confirmed -> informational, no buttons
+      else if(stage==='early'){ actions=confirmed?[]:[mk('עדיין בתוקף','confirm_valid',true),mk('נדחה','move'),mk('לא בתוקף (ביטול)','cancelled')]; }   // §3: already confirmed -> informational, no buttons
       else if(stage==='end'){ actions=[mk('הגעתי','arrived',true),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // §3 v7: meeting END has NO "בדרך" (the event is over)
       else { actions=[mk('הגעתי','arrived',true),mk('בדרך','onway'),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // T0 / repeat
       var _mpast=t.datetime&&(+new Date(t.datetime)<Date.now())&&/^(primary|repeat|end)$/.test(stage||'primary');
@@ -4452,6 +4707,7 @@ async function addTask(text,extras){
   const morningAlert=document.getElementById('siriMorningAlert')?.checked!==false;
   let id=Date.now();while(tasks.some(x=>x.id===id))id++;   // two tasks in one millisecond must not share an id
   const task={id,text:n,category:detectCat(text),datetime:(extras&&extras.datetime)||detectTime(text).toISOString(),createdAt:new Date().toISOString(),completed:false,reminderMins,morningAlert,url:(extras&&extras.url)||null,image:(extras&&extras.image)||null};
+  if(extras&&extras.meeting){ task.meeting=true; task.durationMin=(extras.durationMin!=null?extras.durationMin:60); }   // R32: quick-add/full-sheet meeting -> same meeting journey as the edit sheet
   tasks.unshift(task);save();render();toast('✓ נרשם, אדוני');vibrate([10,30,10]);syncTask(task);
   await scheduleSmartPushNotifs();   // create path: awaited; upload serialized + retried + persisted on failure (INVARIANT 2)
 }
@@ -4910,6 +5166,11 @@ function renderTaskCard(task){
   const dateStr=dt.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'long'});
   const timeStr=dt.getHours().toString().padStart(2,'0')+':'+dt.getMinutes().toString().padStart(2,'0');
   const pad=n=>n.toString().padStart(2,'0');
+  // R32: a meeting shows a "פגישה" badge + time range + duration on its card.
+  const isMtg=!!task.meeting, durM=(task.durationMin!=null?task.durationMin:60), endDt=new Date(+dt+durM*60000);
+  const endStr=pad(endDt.getHours())+':'+pad(endDt.getMinutes());
+  const mtgBadge=isMtg?`<span class="mtg-badge">📅 פגישה · ${timeStr}–${endStr} · ${durM} דק׳</span>`:'';
+  const cancelled=task.meetingStatus==='cancelled';
   const dtLocal=`${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
   const opts=Object.keys(CATS).map(c=>`<option value="${c}"${c===task.category?' selected':''}>${c}</option>`).join('');
   const isSynced=task.calendarEventId&&!task.calendarEventId.startsWith('local_');
@@ -4919,11 +5180,13 @@ function renderTaskCard(task){
   ${task.important?'<button class="important-marker on" onclick="toggleTaskImportant('+task.id+')" title="הסר סימון חשוב">!</button>':'<button class="important-marker" onclick="toggleTaskImportant('+task.id+')" title="סמן כחשוב">!</button>'}
   ${isOverdue&&!task.notDone?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
   ${task.notDone?'<div class="overdue-label">סימנת לא בוצע<\/div>':''}
+  ${cancelled?'<div class="overdue-label">בוטל<\/div>':''}
   <div class="card-row">
     <div class="card-main">
       <div class="task-txt">${esc(task.text)}</div>
       <div class="card-meta-row">
         <span class="card-date">${dateStr}</span>
+        ${mtgBadge}
         ${calBadge}
         <select class="cat-sel" onchange="setCat(${task.id},this.value)">${opts}</select>
         ${!task.completed?`<button class="defer-chip" onclick="openPostpone('task',${task.id})">דחייה</button>`:''}
@@ -4931,6 +5194,7 @@ function renderTaskCard(task){
     </div>
     <div class="card-time">${timeStr}</div>
   </div>
+  ${(typeof nfTaskTrackerHtml==='function')?nfTaskTrackerHtml(task):''}
   ${(task.url||task.image)?`<div class="card-attachments">${task.url?`<a class="card-link-chip" href="${esc(task.url)}" target="_blank" rel="noopener">🔗 ${esc(task.url.replace(/^https?:\/\//,'').split('/')[0])}</a>`:''}${task.image?`<button class="card-img-chip" onclick="openTaskImgFull(${task.id})">📷 תמונה</button>`:''}</div>`:''}
   <div class="actions">
     <button class="act done-btn" onclick="toggleDone(${task.id})">${task.completed?ICO.undo:ICO.check}</button>
@@ -5033,11 +5297,13 @@ function render(){
   // D3 HOME routines window: today through the Saturday of next week; an instance stays until its END time has
   // passed; completed ones stay, marked; no per-routine cap, no weekday filter.
   const homeRoutines=homeRoutineInstances(routineInstances);
+  // R37: a cancelled meeting ("בוטל") is a RESOLVED occurrence — it leaves the active list and lives in the history ("done") view with its journey, like a completed one.
+  const _resolved=t=>t.completed||t.meetingStatus==='cancelled';
   let taskList=filter==='done'
-    ?tasks.filter(t=>t.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
+    ?tasks.filter(_resolved).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
     :filter==='all'
-      ?tasks.filter(t=>!t.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
-      :tasks.filter(t=>t.category===filter&&!t.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime));
+      ?tasks.filter(t=>!_resolved(t)).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
+      :tasks.filter(t=>t.category===filter&&!_resolved(t)).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime));
   let routineList=filter==='done'
     ?routineInstances.filter(r=>r.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
     :filter==='all'
@@ -6322,7 +6588,7 @@ function nfEnrich(n){
     }
     var s=p.stage||''; n.channelLock=true;
     var _sa=+new Date(n.fireAt); var _eid=isNaN(_sa)?n.id:(n.id+'@'+_sa);   // occurrence id (id@schedAt) so the SW writes the SAME ledger row the client reads (occId); a snooze/move = a new occurrence/row
-    n.payload=Object.assign({},p,{eventId:_eid,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
+    n.payload=Object.assign({},p,{eventId:_eid,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?(p.meeting?'meeting':'task'):(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload; R32: a meeting is tagged "פגישה"
     if(p.type==='workout'){ n.alfred=true; n.userSet=nfIsUserSet(p);   // condition 1: at-time + repeat inherit userSet (cap/quiet exempt)
       if(/^repeat$/.test(s)){n.moment='wk_repeat';n.level=3;n.quietBypass=true;}   // R15: T+15 workout repeat
       else if(s==='restEnd'){n.moment='rest_end';n.level=1;}
@@ -8420,6 +8686,13 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout
 
 function showFollowupPopup(payload){
   if(!payload||!payload.type||!payload.id)return;
+  // R33: the legacy "נסגרת פעולה?" overlay must NOT open for an occurrence that has a journey (flagged meeting, timed task,
+  // routine/workout) — the journey sheet + pending card own that moment; the workout closing question is the journey END
+  // stage. Legacy stays ONLY for items with no journey. Every timed task has the tat_ journey; routines/workouts always do.
+  try{
+    var _jt=payload.type==='task', _tsk=_jt&&(tasks||[]).find(function(x){return String(x.id)===String(payload.id);});
+    if((_jt && _tsk && _tsk.datetime) || payload.type==='routine' || payload.type==='workout'){ return; }   // journey-backed -> the journey owns it
+  }catch(_){}
   _fupCurrent=payload;
   // Find the item
   let name='',meta='',icon='🏋️';
@@ -13381,7 +13654,7 @@ function maybeShowDailyPopup(){
   Q.onField=function(k){
     st.manual[k]=$({title:'qaddTitle',date:'qaddDate',time:'qaddTime'}[k]).value!=='';
     if(k!=='title')st.alt=null;   // the user set the date/time by hand — no flip suggestion any more
-    render();
+    render(); try{Q.updateRange&&Q.updateRange();}catch(_){}
   };
   Q.enter=function(){
     if(unresolved()){toast('בחר שעה מהאפשרויות');return;}
@@ -13397,9 +13670,20 @@ function maybeShowDailyPopup(){
       const when=Q.when(date,time);
       if(when)extras.datetime=when.toISOString();
     }
+    if($('qaddMeeting')&&$('qaddMeeting').checked&&extras.datetime){   // R32: meeting flag + duration from the quick-add sheet
+      extras.meeting=true; var _dc=document.querySelector('#qaddDurChips .dur-chip.on'); extras.durationMin=_dc?(+_dc.getAttribute('data-d')):60;
+    }
     addTask(title,extras);
     Q.close();
   };
+  // R32: meeting toggle + duration chips + live range preview in the quick-add sheet.
+  Q.toggleMeeting=function(){ var on=$('qaddMeeting').checked; $('qaddDurChips').style.display=on?'':'none'; Q.updateRange(); };
+  Q.setDur=function(d,el){ $('qaddDurChips').querySelectorAll('.dur-chip').forEach(function(b){b.classList.toggle('on',b===el);}); Q.updateRange(); };
+  Q.updateRange=function(){ try{ var out=$('qaddRange'); if(!out)return; if(!$('qaddMeeting')||!$('qaddMeeting').checked){out.textContent='';return;}
+    var when=Q.when($('qaddDate').value,$('qaddTime').value); var dc=document.querySelector('#qaddDurChips .dur-chip.on'); var dur=dc?(+dc.getAttribute('data-d')):60;
+    if(!when){out.textContent='';return;} var end=new Date(+when+dur*60000);
+    var f=function(x){return new Date(x).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});};
+    out.textContent=f(when)+'–'+f(end)+' · '+dur+' דק\''; }catch(_){} };
   // date/time strings -> Date. Same defaults the app already uses for a task with no time:
   // a future day -> 09:00, today -> in an hour. Shared with the assistant's confirmation card.
   Q.when=function(date,time){
@@ -13416,6 +13700,7 @@ function maybeShowDailyPopup(){
     if(!st.open){
       st.manual={title:false,date:false,time:false};st.amb=null;st.alt=null;
       ['qaddText','qaddTitle','qaddDate','qaddTime'].forEach(id=>{$(id).value='';});
+      try{ if($('qaddMeeting')){$('qaddMeeting').checked=false;$('qaddDurChips').style.display='none';$('qaddDurChips').querySelectorAll('.dur-chip').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-d')==='60');});$('qaddRange').textContent='';} }catch(_){}   // R32 reset
       render();
       $('qaddOverlay').classList.add('on');$('qaddSheet').classList.add('on');
       st.open=true;

@@ -522,7 +522,7 @@
     var actions;
     if (jmeeting && A && isAsk) {   // §3 meeting cards -> confirm sheet
       actions = (p.stage === 'headsup') ? [mk('אני זוכר', 'confirm', true), mk('נדחה', 'move'), mk('בטל פגישה', 'cancelled')]
-        : (p.stage === 'early') ? [mk('עדיין בתוקף', 'confirm', true), mk('נדחה', 'move'), mk('לא בתוקף (ביטול)', 'cancelled')]
+        : (p.stage === 'early') ? [mk('עדיין בתוקף', 'confirm_valid', true), mk('נדחה', 'move'), mk('לא בתוקף (ביטול)', 'cancelled')]
           : (p.stage === 'end') ? [mk('הגעתי', 'arrived', true), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')]   // §3 v7: END has no "בדרך"
             : [mk('הגעתי', 'arrived', true), mk('בדרך', 'onway'), mk('נדחה', 'move'), mk('לא הגעתי', 'notarrived')];   // T0 / repeat
       decision = true;

@@ -3076,3 +3076,36 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .edit-dur-chips{display:inline-flex;gap:6px}
 .dur-chip{min-width:40px;padding:5px 10px;border-radius:20px;background:var(--surface2);border:1px solid var(--border2);color:var(--text);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
 .dur-chip.on{background:var(--accent);color:oklch(0.12 0.007 45);border-color:var(--accent)}
+/* R32 (Batch 3.1): meeting badge on the task card + quick-add range preview. Appended (visual-freeze: no existing rule altered). */
+.mtg-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:20px;background:oklch(0.78 0.16 72 / 0.12);color:var(--accent);font-size:11px;font-weight:700;white-space:nowrap}
+.qadd-range{margin-inline-start:6px}
+/* R38–R43 (Batch 4): live journey tracker. Appended (visual-freeze: no existing rule altered). Dark-gold tokens, no libraries. */
+.nj-tracker{margin:10px 0 2px;padding:8px 2px 2px}
+.nj-dots{display:flex;flex-direction:row-reverse;align-items:flex-start;gap:0;flex-wrap:wrap;justify-content:flex-start}
+.nj-dot{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:44px;min-height:44px;justify-content:center;flex:0 0 auto}
+.nj-dot-sep{align-self:center;width:14px;height:2px;border-radius:2px;background:var(--border2);margin-top:9px;flex:0 0 auto}
+.nj-dot-mark{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;line-height:1;border:2px solid var(--border2);background:var(--surface2);color:var(--muted)}
+.nj-dot-lbl{font-size:10px;font-weight:700;color:var(--muted);text-align:center;max-width:52px}
+.nj-dot-done .nj-dot-mark{background:oklch(0.62 0.15 150);border-color:oklch(0.62 0.15 150);color:#fff}
+.nj-dot-done .nj-dot-lbl{color:var(--text)}
+.nj-dot-awaiting .nj-dot-mark{background:oklch(0.78 0.16 72);border-color:oklch(0.78 0.16 72);color:oklch(0.2 0.03 72);animation:nj-pulse 1.6s ease-in-out infinite}
+.nj-dot-awaiting .nj-dot-lbl{color:var(--accent)}
+.nj-dot-upcoming .nj-dot-mark{background:transparent;border-color:var(--border2);color:var(--muted)}
+.nj-dot-negative .nj-dot-mark{background:oklch(0.55 0.2 25);border-color:oklch(0.55 0.2 25);color:#fff}
+.nj-dot-negative .nj-dot-lbl{color:oklch(0.65 0.18 25)}
+.nj-dot-cancelled .nj-dot-mark{background:var(--surface2);border-color:var(--border2);color:var(--muted)}
+.nj-dot-cancelled .nj-dot-lbl{color:var(--muted);text-decoration:line-through}
+@keyframes nj-pulse{0%,100%{box-shadow:0 0 0 0 oklch(0.78 0.16 72 / 0.5)}50%{box-shadow:0 0 0 6px oklch(0.78 0.16 72 / 0)}}
+@media (prefers-reduced-motion:reduce){.nj-dot-awaiting .nj-dot-mark{animation:none}}
+.nj-status{margin-top:8px;font-size:12px;font-weight:600;color:var(--text);line-height:1.5}
+.nj-status-last{margin-top:2px;font-size:11px;font-weight:500;color:var(--muted)}
+.nj-tracker-mini{margin:6px 0 2px;padding:2px 0}
+.nj-tracker-mini .nj-dots{gap:0}
+.nj-tracker-mini .nj-dot{min-width:0;min-height:0;gap:0}
+.nj-tracker-mini .nj-dot-mark{width:12px;height:12px;font-size:8px;border-width:2px}
+.nj-tracker-mini .nj-dot-sep{width:8px;margin-top:5px}
+/* R41 center: time range + stage timeline (revealed on tap via existing .expanded) */
+.wk-nc-range{font-size:11px;font-weight:600;color:var(--muted)}
+.wk-nc-timeline{display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border2)}
+.wk-nc-card.expanded .wk-nc-timeline{display:block}
+.wk-nc-tl-row{font-size:11px;color:var(--muted);padding:3px 0;line-height:1.5}
