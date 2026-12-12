@@ -96,8 +96,43 @@
         + '<div class="wk-nc-swipe"><button class="wk-nc-act" data-act="done" data-id="' + esc(it.id) + '">בוצע</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button><button class="wk-nc-act del" data-act="del" data-id="' + esc(it.id) + '">מחק</button></div>'   // S7 swipe: בוצע / דחה / מחק
         + '</div>';
     }
+    // R41: ONE card per OCCURRENCE — type tag, title, time range, a mini tracker, a status chip; tap reveals the stage timeline.
+    //      g = { occKey, type, occId, meeting, items[], rep, ids[], unread, category }. DISPLAY ONLY.
+    function occCard(g) {
+      var it = g.rep, oc = null;
+      try { if (self.nfCenterOcc) oc = self.nfCenterOcc(g.type, g.occId, g.meeting, Date.now()); } catch (_) { }
+      var chip = oc && oc.chip ? oc.chip : (function () { try { return (self.nfCenterChip) ? self.nfCenterChip(it) : ''; } catch (_) { return ''; } })();
+      var tracker = oc && oc.tracker ? oc.tracker : '';
+      var range = oc && oc.range ? oc.range : '';
+      var tl = (oc && oc.timeline) || [];
+      var tlHtml = tl.length ? '<div class="wk-nc-timeline">' + tl.map(function (r) { return '<div class="wk-nc-tl-row"><bdi dir="ltr">' + esc(r.line) + '</bdi></div>'; }).join('') + '</div>' : '';
+      var cat = g.meeting ? 'meeting' : g.category;
+      return '<div class="wk-nc-card wk-nc-occ' + (g.unread ? ' unread' : '') + '" data-id="' + esc(it.id) + '" data-ids="' + esc(g.ids.join(',')) + '" data-link="' + esc(it.deepLink || '') + '">'
+        + '<div class="wk-nc-head">' + catLabel(cat) + (chip ? '<span class="wk-nc-chip-outcome">' + esc(chip) + '</span>' : '') + '<span class="wk-nc-time">' + (g.unread ? '<span class="wk-nc-dot" aria-label="חדש"></span>' : '') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'
+        + '<div class="wk-nc-title">' + esc(it.title) + (range ? ' <span class="wk-nc-range"><bdi dir="ltr">' + esc(range) + '</bdi></span>' : '') + '</div>'
+        + tracker
+        + tlHtml
+        + '<div class="wk-nc-acts"><button class="wk-nc-act" data-act="open" data-id="' + esc(it.id) + '">פתח</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button></div>'
+        + '<div class="wk-nc-swipe"><button class="wk-nc-act" data-act="done" data-id="' + esc(it.id) + '">בוצע</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button><button class="wk-nc-act del" data-act="del-occ" data-id="' + esc(it.id) + '">מחק</button></div>'
+        + '</div>';
+    }
+    // R41: group filtered items by occurrence; items with no parseable occurrence stay standalone.
+    function groupByOcc(items) {
+      var out = [], byKey = {};
+      items.forEach(function (it) {
+        var occ = null; try { if (self.nfOccFromItemId) occ = self.nfOccFromItemId(it.id); } catch (_) { }
+        if (!occ) { out.push({ standalone: true, rep: it, ts: it.ts }); return; }
+        var key = occ.type + ':' + occ.occId;
+        if (!byKey[key]) { var g = { occKey: key, type: occ.type, occId: occ.occId, meeting: occ.meeting, items: [], ids: [], unread: false, category: it.category, rep: it, ts: it.ts }; byKey[key] = g; out.push(g); }
+        var gg = byKey[key]; gg.items.push(it); gg.ids.push(it.id);
+        if (!it.read) gg.unread = true;
+        if (it.ts > gg.ts) { gg.ts = it.ts; gg.rep = it; }   // representative = latest stage
+        if (occ.meeting) gg.meeting = true;
+      });
+      return out;
+    }
     function render(el, items, unread) {
-      var f = items.filter(function (it) { var c = heCat(it.category); return filter === 'all' || (filter === 'workout' && c === 'אימון') || (filter === 'routine' && c === 'שגרה') || (filter === 'task' && c === 'משימה'); });
+      var f = items.filter(function (it) { var c = heCat(it.category); return filter === 'all' || (filter === 'workout' && c === 'אימון') || (filter === 'routine' && c === 'שגרה') || (filter === 'task' && (c === 'משימה' || c === 'פגישה')); });   // R41/R32: a meeting lives under משימות too
       var chip = function (k, label) { return '<button class="wk-nc-chip' + (filter === k ? ' on' : '') + '" data-f="' + k + '">' + label + '</button>'; };
       var html = '<div class="wk-nc-top"><button class="wk-nc-x" aria-label="סגור"></button><div class="wk-nc-h-wrap"><h2 class="wk-nc-h">התראות</h2></div>'
         + '<div class="wk-nc-sub-row"><span class="wk-nc-sub">' + (unread ? unread + ' חדשות' : 'אין חדשות') + '</span>'
@@ -107,7 +142,7 @@
         html += '<div class="wk-nc-empty"><div class="wk-nc-empty-ic">' + ICO.bellOff + '</div><div class="wk-nc-empty-t">כאן יופיעו ההתראות שלך</div><div class="wk-nc-empty-s">כל תזכורת ועדכון נשמרים כאן, גם אם לא היית בסביבה.</div></div>';
       } else {
         var lastG = null;
-        f.forEach(function (it) { var g = group(it.ts); if (g !== lastG) { html += '<div class="wk-nc-group">' + g + '</div>'; lastG = g; } html += card(it); });
+        groupByOcc(f).forEach(function (g) { var gl = group(g.ts); if (gl !== lastG) { html += '<div class="wk-nc-group">' + gl + '</div>'; lastG = gl; } html += g.standalone ? card(g.rep) : occCard(g); });
       }
       html += '</div>';
       el.innerHTML = html;
@@ -130,6 +165,7 @@
           if (act) { ev.stopPropagation(); var aid = act.getAttribute('data-id'), a = act.getAttribute('data-act'), ce = act.closest('.wk-nc-card');
             if (a === 'done') { itemDone(aid); markRead(aid).then(function () { del(aid).then(function () { refreshBell(); openCenter(); }); }); return; }
             if (a === 'del') { del(aid).then(function () { refreshBell(); openCenter(); }); return; }
+            if (a === 'del-occ') { var idsAttr = ce ? (ce.getAttribute('data-ids') || aid) : aid; var ids = idsAttr.split(',').filter(Boolean); Promise.all(ids.map(function (x) { return del(x); })).then(function () { refreshBell(); openCenter(); }); return; }
             if (a === 'snooze') { markRead(aid).then(function () { refreshBell(); if (ce) { ce.classList.remove('unread'); ce.classList.remove('expanded'); } }); return; }
             var link2 = ce ? ce.getAttribute('data-link') : ''; markRead(aid).then(refreshBell); closeCenter(); if (link2 && window.WorkoutHome && link2.indexOf('workout') === 0) { try { WorkoutHome.openFromNotif({ id: aid, payload: { type: 'workout' } }); } catch (e) { } } return;
           }
