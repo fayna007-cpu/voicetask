@@ -823,6 +823,13 @@ try{var mo=new MutationObserver(function(){clearTimeout(t);t=setTimeout(update,2
           <input class="rfi" id="qaddTime" type="time" oninput="QAdd.onField('time')">
         </div>
       </div>
+      <div class="rfield edit-meeting-row" id="qaddMeetingRow">
+        <label class="edit-meeting-toggle"><input type="checkbox" id="qaddMeeting" onchange="QAdd.toggleMeeting()"> פגישה</label>
+        <div class="edit-dur-chips" id="qaddDurChips" style="display:none">
+          <button type="button" class="dur-chip" data-d="30" onclick="QAdd.setDur(30,this)">30</button><button type="button" class="dur-chip on" data-d="60" onclick="QAdd.setDur(60,this)">60</button><button type="button" class="dur-chip" data-d="90" onclick="QAdd.setDur(90,this)">90</button><button type="button" class="dur-chip" data-d="120" onclick="QAdd.setDur(120,this)">120</button>
+        </div>
+        <span class="qadd-range" id="qaddRange" style="font-size:12px;color:var(--muted)"></span>
+      </div>
       <button class="rform-save" onclick="QAdd.save()">שמור משימה</button>
     </div>
   </div>
@@ -1971,8 +1978,10 @@ function _v2RouteAction(action,type,id,stage){
   // R12/BC-1: a TASK push/banner/center tap opens the confirm card for that exact occurrence (stage-aware: the
   // informational before-reminder shows "אני מטפל בזה"/"נדחה"; at-time/follow-up show בוצע/בעוד 10 דק'/נדחה/לא בוצע).
   // A missing/done task -> Home, no side effects. The tap itself never completes/postpones/changes anything.
-  if(action==='open'&&type==='task'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('task',id,stage); }catch(_){} return true; }
-  if(action==='open'&&type==='routine'){ try{ if(typeof nfOpenConfirmCard==='function')nfOpenConfirmCard('routine',id,stage); }catch(_){} return true; }   // R28: routine tap -> its own confirm card
+  // R36: return WHETHER the card actually opened (not an unconditional true) so a cold-boot deep link can retry until the
+  // item has loaded; a missing/done item -> nfOpenConfirmCard false -> caller falls back to Home (R12), the retry gives up.
+  if(action==='open'&&type==='task'){ try{ return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('task',id,stage)===true; }catch(_){ return false; } }
+  if(action==='open'&&type==='routine'){ try{ return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('routine',id,stage)===true; }catch(_){ return false; } }   // R28: routine tap -> its own confirm card
   // BC-1 (Batch 3): a WORKOUT journey push tap lands on the CONFIRM CARD of that occurrence (stage-aware: lead-up אני מתכונן…;
   // T0/repeat להתחיל עכשיו… whose primary button then opens the START screen; end התאמנתי…). The card is the journey surface;
   // a done/missing occurrence -> nfOpenConfirmCard returns false and we fall through to the ready/start screen.
@@ -2030,12 +2039,20 @@ async function notifV2HandleUrlAction(){
     }
     if(!action||!type||!id){console.log('[v2:handleUrl] no pending deep link');return;}
 
-    // Clear both sources so refresh/relaunch doesn't re-trigger.
+    // Clear the URL so a refresh doesn't re-trigger (the IDB record is cleared only AFTER the card actually opens, below).
     try{history.replaceState({},'',location.pathname);}catch(_){}
-    try{await notifStateDelete('meta:pendingDeepLink');}catch(_){}
 
+    // R36: on a COLD launch the target item (tasks/routines) can still be loading when this fires. The old code deleted the
+    // pending record and fired _v2RouteAction once — if the item was not ready (or the app was mid-boot), nfOpenConfirmCard
+    // returned false and the deep link was lost with NO card (the 15:05 heads-up defect). Now: retry a few times until the
+    // card opens, and clear the pending record only on success (or after the retries run out). Fixes ALL stages, cold.
     console.log('[v2:handleUrl] routing (source='+source+')');
-    setTimeout(()=>{try{_v2RouteAction(action,type,id,stage);}catch(e){console.error('[v2:handleUrl] route failed',e);}},0);
+    let _tries=0;
+    const _route=()=>{ let okOpened=false; try{ okOpened=_v2RouteAction(action,type,id,stage)===true; }catch(e){ console.error('[v2:handleUrl] route failed',e); okOpened=true; }   // a thrown route is not retried
+      if(okOpened){ try{notifStateDelete('meta:pendingDeepLink');}catch(_){} return; }
+      if(++_tries<12){ setTimeout(_route,250); return; }   // ~3s of 250ms retries while the item loads on a cold boot
+      try{notifStateDelete('meta:pendingDeepLink');}catch(_){} };   // give up after ~3s; the record is at most 60s old anyway
+    setTimeout(_route,0);
   }catch(e){console.error('[v2:handleUrl] failed',e);}
 }
 
@@ -3336,7 +3353,7 @@ function nfJourneyResolved(type,id){ var a=nfJourneyLatestAnswer(type,id); retur
 function nfJourneyReAskMs(type,id){ var a=nfJourneyLatestAnswer(type,id); return (a&&(a.answer==='remind'||a.answer==='onway'))?((a.answeredAt||a.at)+NF_CFG.reAskMin*60000):null; }
 window.nfJourneyReAskMs=nfJourneyReAskMs;
 // R22: the occurrence already has a pre-event confirmation (אני זוכר / אני מתכונן) -> remaining pre-stages go informational.
-function nfJourneyHasConfirm(type,id){ var r=nfJourneyGet(type,id); return !!(r&&r.stages&&r.stages.some(function(s){return s.kind==='answer'&&s.answer==='confirm';})); }
+function nfJourneyHasConfirm(type,id){ var r=nfJourneyGet(type,id); return !!(r&&r.stages&&r.stages.some(function(s){return s.kind==='answer'&&(s.answer==='confirm'||s.answer==='confirm_valid');})); }   // R22: אני זוכר OR עדיין בתוקף both confirm the occurrence
 window.nfJourneyHasConfirm=nfJourneyHasConfirm;
 // A task flagged as a meeting (R17). One place to ask.
 function nfIsMeetingTask(id){ try{ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); return !!(t&&t.meeting); }catch(_){ return false; } }
@@ -3397,7 +3414,7 @@ function nfCenterChip(it){ try{
   else if(/^(routine|workout|wk)_/.test(id)){ type='workout'; var pr=id.replace(/^wk_[a-zA-Z]+_/,'wk_').split('_'); occ=(pr[1]||'')+'__'+(pr.slice(2).join('_')||''); }
   if(!type)return '';
   var a=nfJourneyLatestAnswer(type,occ); if(!a){ var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000; return (it&&it.ts&&(Date.now()-it.ts>staleMs))?'לא נענה':'ממתין לאישור'; }   // R11
-  var L=meeting?{confirm:'אני זוכר',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
+  var L=meeting?{confirm:'אני זוכר',confirm_valid:'עדיין בתוקף',arrived:'הגעתי',onway:'בדרך',move:'נדחה',notarrived:'לא הגעתי',cancelled:'בטל פגישה'}
         :(type==='workout')?{start:'להתחיל עכשיו',confirm:'אני מתכונן',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא אתאמן',done:'התאמנתי'}
         :{done:'בוצע',remind:"בעוד 10 דק'",move:'נדחה',notdone:'לא בוצע',ack:'אני מטפל בזה'};
   return 'ענית: '+(L[a.answer]||a.answer);
@@ -3414,7 +3431,8 @@ function nfJourneyLines(type,id){
             ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh,
             // §4b Batch 3 lines
             confirm_meeting:'אישרת שאתה זוכר · '+hh, confirm_workout:'אישרת שאתה מתכונן · '+hh,
-            arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh, onway:'ביקשת תזכורת חוזרת · '+hh };
+            arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh,
+            confirm_valid:'אישרת שהפגישה בתוקף · '+hh, onway:'דיווחת שאתה בדרך · '+hh };   // §4b v8 (Batch 3.1): עדיין בתוקף / בדרך
     var key=s.answer;
     if(type==='workout'&&s.answer==='notdone')key='wk_notdone';
     else if(s.answer==='confirm')key=(type==='workout')?'confirm_workout':'confirm_meeting';   // זוכר (meeting) vs מתכונן (workout)
@@ -3441,6 +3459,7 @@ function nfJourneyAnswer(type,id,answer,opts){
       // R18/R22 MEETING answers. Store under 'task' (same record), meeting-specific semantics.
       var mt=(tasks||[]).find(function(x){return String(x.id)===String(id);});
       if(answer==='confirm'){ nfJourneyRecordAnswer('task',id,stage,'confirm'); }   // "אני זוכר" — NOT terminal; later pre-stages go informational (R22)
+      else if(answer==='confirm_valid'){ nfJourneyRecordAnswer('task',id,stage,'confirm_valid'); }   // "עדיין בתוקף" (T-30) — a confirmation too (R22/R35), line "אישרת שהפגישה בתוקף"
       else if(answer==='arrived'){ nfComplete('task',id); nfJourneyRecordAnswer('task',id,stage,'arrived'); nfCancelOccurrence('task',id); }   // happened -> terminal, like task 'done'
       else if(answer==='notarrived'){ if(mt){ mt.notDone=true; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'notarrived'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // the ONLY path to "missed" for a meeting
       else if(answer==='cancelled'){ if(mt){ mt.meetingStatus='cancelled'; if(typeof save==='function')save(); } nfJourneyRecordAnswer('task',id,stage,'cancelled'); nfCancelOccurrence('task',id); if(typeof render==='function')render(); }   // "בטל פגישה"/"לא בתוקף" -> kept in history, NOT done, NOT missed
@@ -3487,7 +3506,7 @@ function nfOpenConfirmCard(type,id,stage){
       var mp={type:'task',id:id,stage:stage||'primary',meeting:true}, jt=(typeof nfJourneyText==='function')?nfJourneyText(mp):null;
       var confirmed=(typeof nfJourneyHasConfirm==='function')&&nfJourneyHasConfirm('task',id);
       if(stage==='headsup'){ actions=[mk('אני זוכר','confirm',true),mk('נדחה','move'),mk('בטל פגישה','cancelled')]; }
-      else if(stage==='early'){ actions=confirmed?[]:[mk('עדיין בתוקף','confirm',true),mk('נדחה','move'),mk('לא בתוקף (ביטול)','cancelled')]; }   // §3: already confirmed -> informational, no buttons
+      else if(stage==='early'){ actions=confirmed?[]:[mk('עדיין בתוקף','confirm_valid',true),mk('נדחה','move'),mk('לא בתוקף (ביטול)','cancelled')]; }   // §3: already confirmed -> informational, no buttons
       else if(stage==='end'){ actions=[mk('הגעתי','arrived',true),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // §3 v7: meeting END has NO "בדרך" (the event is over)
       else { actions=[mk('הגעתי','arrived',true),mk('בדרך','onway'),mk('נדחה','move'),mk('לא הגעתי','notarrived')]; }   // T0 / repeat
       var _mpast=t.datetime&&(+new Date(t.datetime)<Date.now())&&/^(primary|repeat|end)$/.test(stage||'primary');
@@ -4452,6 +4471,7 @@ async function addTask(text,extras){
   const morningAlert=document.getElementById('siriMorningAlert')?.checked!==false;
   let id=Date.now();while(tasks.some(x=>x.id===id))id++;   // two tasks in one millisecond must not share an id
   const task={id,text:n,category:detectCat(text),datetime:(extras&&extras.datetime)||detectTime(text).toISOString(),createdAt:new Date().toISOString(),completed:false,reminderMins,morningAlert,url:(extras&&extras.url)||null,image:(extras&&extras.image)||null};
+  if(extras&&extras.meeting){ task.meeting=true; task.durationMin=(extras.durationMin!=null?extras.durationMin:60); }   // R32: quick-add/full-sheet meeting -> same meeting journey as the edit sheet
   tasks.unshift(task);save();render();toast('✓ נרשם, אדוני');vibrate([10,30,10]);syncTask(task);
   await scheduleSmartPushNotifs();   // create path: awaited; upload serialized + retried + persisted on failure (INVARIANT 2)
 }
@@ -4910,6 +4930,11 @@ function renderTaskCard(task){
   const dateStr=dt.toLocaleDateString('he-IL',{weekday:'short',day:'numeric',month:'long'});
   const timeStr=dt.getHours().toString().padStart(2,'0')+':'+dt.getMinutes().toString().padStart(2,'0');
   const pad=n=>n.toString().padStart(2,'0');
+  // R32: a meeting shows a "פגישה" badge + time range + duration on its card.
+  const isMtg=!!task.meeting, durM=(task.durationMin!=null?task.durationMin:60), endDt=new Date(+dt+durM*60000);
+  const endStr=pad(endDt.getHours())+':'+pad(endDt.getMinutes());
+  const mtgBadge=isMtg?`<span class="mtg-badge">📅 פגישה · ${timeStr}–${endStr} · ${durM} דק׳</span>`:'';
+  const cancelled=task.meetingStatus==='cancelled';
   const dtLocal=`${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
   const opts=Object.keys(CATS).map(c=>`<option value="${c}"${c===task.category?' selected':''}>${c}</option>`).join('');
   const isSynced=task.calendarEventId&&!task.calendarEventId.startsWith('local_');
@@ -4919,11 +4944,13 @@ function renderTaskCard(task){
   ${task.important?'<button class="important-marker on" onclick="toggleTaskImportant('+task.id+')" title="הסר סימון חשוב">!</button>':'<button class="important-marker" onclick="toggleTaskImportant('+task.id+')" title="סמן כחשוב">!</button>'}
   ${isOverdue&&!task.notDone?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
   ${task.notDone?'<div class="overdue-label">סימנת לא בוצע<\/div>':''}
+  ${cancelled?'<div class="overdue-label">בוטל<\/div>':''}
   <div class="card-row">
     <div class="card-main">
       <div class="task-txt">${esc(task.text)}</div>
       <div class="card-meta-row">
         <span class="card-date">${dateStr}</span>
+        ${mtgBadge}
         ${calBadge}
         <select class="cat-sel" onchange="setCat(${task.id},this.value)">${opts}</select>
         ${!task.completed?`<button class="defer-chip" onclick="openPostpone('task',${task.id})">דחייה</button>`:''}
@@ -5033,11 +5060,13 @@ function render(){
   // D3 HOME routines window: today through the Saturday of next week; an instance stays until its END time has
   // passed; completed ones stay, marked; no per-routine cap, no weekday filter.
   const homeRoutines=homeRoutineInstances(routineInstances);
+  // R37: a cancelled meeting ("בוטל") is a RESOLVED occurrence — it leaves the active list and lives in the history ("done") view with its journey, like a completed one.
+  const _resolved=t=>t.completed||t.meetingStatus==='cancelled';
   let taskList=filter==='done'
-    ?tasks.filter(t=>t.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
+    ?tasks.filter(_resolved).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
     :filter==='all'
-      ?tasks.filter(t=>!t.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
-      :tasks.filter(t=>t.category===filter&&!t.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime));
+      ?tasks.filter(t=>!_resolved(t)).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
+      :tasks.filter(t=>t.category===filter&&!_resolved(t)).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime));
   let routineList=filter==='done'
     ?routineInstances.filter(r=>r.completed).sort((a,b)=>new Date(a.datetime)-new Date(b.datetime))
     :filter==='all'
@@ -6322,7 +6351,7 @@ function nfEnrich(n){
     }
     var s=p.stage||''; n.channelLock=true;
     var _sa=+new Date(n.fireAt); var _eid=isNaN(_sa)?n.id:(n.id+'@'+_sa);   // occurrence id (id@schedAt) so the SW writes the SAME ledger row the client reads (occId); a snooze/move = a new occurrence/row
-    n.payload=Object.assign({},p,{eventId:_eid,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?'task':(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload
+    n.payload=Object.assign({},p,{eventId:_eid,category:(p.type==='workout'?'workout':p.type==='routine'?'routine':p.type==='task'?(p.meeting?'meeting':'task'):(p.type||'other'))});   // fix6/decision4: tab-key category travels in the payload; R32: a meeting is tagged "פגישה"
     if(p.type==='workout'){ n.alfred=true; n.userSet=nfIsUserSet(p);   // condition 1: at-time + repeat inherit userSet (cap/quiet exempt)
       if(/^repeat$/.test(s)){n.moment='wk_repeat';n.level=3;n.quietBypass=true;}   // R15: T+15 workout repeat
       else if(s==='restEnd'){n.moment='rest_end';n.level=1;}
@@ -8420,6 +8449,13 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout
 
 function showFollowupPopup(payload){
   if(!payload||!payload.type||!payload.id)return;
+  // R33: the legacy "נסגרת פעולה?" overlay must NOT open for an occurrence that has a journey (flagged meeting, timed task,
+  // routine/workout) — the journey sheet + pending card own that moment; the workout closing question is the journey END
+  // stage. Legacy stays ONLY for items with no journey. Every timed task has the tat_ journey; routines/workouts always do.
+  try{
+    var _jt=payload.type==='task', _tsk=_jt&&(tasks||[]).find(function(x){return String(x.id)===String(payload.id);});
+    if((_jt && _tsk && _tsk.datetime) || payload.type==='routine' || payload.type==='workout'){ return; }   // journey-backed -> the journey owns it
+  }catch(_){}
   _fupCurrent=payload;
   // Find the item
   let name='',meta='',icon='🏋️';
@@ -13381,7 +13417,7 @@ function maybeShowDailyPopup(){
   Q.onField=function(k){
     st.manual[k]=$({title:'qaddTitle',date:'qaddDate',time:'qaddTime'}[k]).value!=='';
     if(k!=='title')st.alt=null;   // the user set the date/time by hand — no flip suggestion any more
-    render();
+    render(); try{Q.updateRange&&Q.updateRange();}catch(_){}
   };
   Q.enter=function(){
     if(unresolved()){toast('בחר שעה מהאפשרויות');return;}
@@ -13397,9 +13433,20 @@ function maybeShowDailyPopup(){
       const when=Q.when(date,time);
       if(when)extras.datetime=when.toISOString();
     }
+    if($('qaddMeeting')&&$('qaddMeeting').checked&&extras.datetime){   // R32: meeting flag + duration from the quick-add sheet
+      extras.meeting=true; var _dc=document.querySelector('#qaddDurChips .dur-chip.on'); extras.durationMin=_dc?(+_dc.getAttribute('data-d')):60;
+    }
     addTask(title,extras);
     Q.close();
   };
+  // R32: meeting toggle + duration chips + live range preview in the quick-add sheet.
+  Q.toggleMeeting=function(){ var on=$('qaddMeeting').checked; $('qaddDurChips').style.display=on?'':'none'; Q.updateRange(); };
+  Q.setDur=function(d,el){ $('qaddDurChips').querySelectorAll('.dur-chip').forEach(function(b){b.classList.toggle('on',b===el);}); Q.updateRange(); };
+  Q.updateRange=function(){ try{ var out=$('qaddRange'); if(!out)return; if(!$('qaddMeeting')||!$('qaddMeeting').checked){out.textContent='';return;}
+    var when=Q.when($('qaddDate').value,$('qaddTime').value); var dc=document.querySelector('#qaddDurChips .dur-chip.on'); var dur=dc?(+dc.getAttribute('data-d')):60;
+    if(!when){out.textContent='';return;} var end=new Date(+when+dur*60000);
+    var f=function(x){return new Date(x).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit',hour12:false});};
+    out.textContent=f(when)+'–'+f(end)+' · '+dur+' דק\''; }catch(_){} };
   // date/time strings -> Date. Same defaults the app already uses for a task with no time:
   // a future day -> 09:00, today -> in an hour. Shared with the assistant's confirmation card.
   Q.when=function(date,time){
@@ -13416,6 +13463,7 @@ function maybeShowDailyPopup(){
     if(!st.open){
       st.manual={title:false,date:false,time:false};st.amb=null;st.alt=null;
       ['qaddText','qaddTitle','qaddDate','qaddTime'].forEach(id=>{$(id).value='';});
+      try{ if($('qaddMeeting')){$('qaddMeeting').checked=false;$('qaddDurChips').style.display='none';$('qaddDurChips').querySelectorAll('.dur-chip').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-d')==='60');});$('qaddRange').textContent='';} }catch(_){}   // R32 reset
       render();
       $('qaddOverlay').classList.add('on');$('qaddSheet').classList.add('on');
       st.open=true;

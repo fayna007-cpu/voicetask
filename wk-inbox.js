@@ -65,7 +65,7 @@
     var filter = 'all';
 
     function group(ts) { var t = ymd(ts), today = ymd(Date.now()), y = ymd(Date.now() - 86400000); return t === today ? 'היום' : t === y ? 'אתמול' : 'מוקדם יותר'; }
-    function heCat(c) { return c === 'routine' ? 'שגרה' : c === 'task' ? 'משימה' : c === 'workout' ? 'אימון' : c; }   // V53 cleanup: raw English labels -> Hebrew
+    function heCat(c) { return c === 'routine' ? 'שגרה' : c === 'task' ? 'משימה' : c === 'workout' ? 'אימון' : c === 'meeting' ? 'פגישה' : c; }   // V53 cleanup: raw English labels -> Hebrew; R32: meeting tag
     function itemDone(id) {   // S7 swipe "בוצע": complete the underlying entity per type (id = type_entity_stage)
       try { var p = String(id).split('_'), type = p[0];
         if (type === 'task') { var tid = +p[1], t = (root.tasks || []).find(function (x) { return x.id === tid; }); if (t && !t.completed && root.toggleDone) root.toggleDone(tid); }
