@@ -2105,6 +2105,13 @@ if('serviceWorker' in navigator){
     // V53: SW showed a system push while the client is open -> mark that event shown so the client
     // does NOT also surface an in-app card for the same id (center dedup is by the shared id).
     if(m.type==='VT_NOTIF_SHOWN'&&m.id){ try{window.Notify&&Notify.ledger.mark(m.id,'shown');}catch(_){} return; }
+    // R25/R34 FIX: a foreground ASK push -> open the confirm SHEET over whatever is on screen (quick-add, a focused input,
+    // the edit sheet, a live workout). nfOpenConfirmCard -> Notify.sheet bypasses the ledger 'shown' dedup that otherwise
+    // left only the system banner. Self-gates: it returns false for a resolved/completed occurrence. One sheet per stage.
+    if(m.type==='VT_NOTIF_ASK'&&m.payload&&document.visibilityState==='visible'){
+      try{ var p=m.payload; if(p.ask&&typeof nfOpenConfirmCard==='function'){ var k=p.type+':'+p.id+':'+(p.stage||''); window.__nfAskOpened=window.__nfAskOpened||{}; if(!window.__nfAskOpened[k]){ if(nfOpenConfirmCard(p.type,p.id,p.stage)===true)window.__nfAskOpened[k]=1; } } }catch(e){console.error('[notif v2] foreground ask-sheet failed',e);}
+      return;
+    }
     // Warm-client deep-link path — fired when user taps a notification while
     // the app is running (foreground OR minimized). SW also called focus()
     // and possibly client.navigate(), but the router runs regardless so the

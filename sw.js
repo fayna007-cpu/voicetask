@@ -232,6 +232,11 @@ self.addEventListener('push', e => {
       // V53 dedup: tell any visible client this event was shown as a system push, so it does NOT also surface an
       // in-app card for the same event id (eventId = the client ledger id, carried in the push payload).
       try{if(payload&&payload.eventId){const cs=await self.clients.matchAll({type:'window',includeUncontrolled:true});cs.forEach(c=>{try{c.postMessage({type:'VT_NOTIF_SHOWN',id:payload.eventId});}catch(_){}});}}catch(_){}
+      // R25/R34 FIX: an ASK stage arriving while the app is OPEN must surface as a foreground confirm SHEET, not merely
+      // the system banner. The VT_NOTIF_SHOWN mark above sets the ledger row 'shown', which makes the client's own
+      // scheduler bail at notify.js _notify (prev.state==='shown' -> return false) so the sheet never opened. Here we tell
+      // every visible client to open the confirm sheet directly (nfOpenConfirmCard -> Notify.sheet bypasses that dedup).
+      try{if(payload&&payload.ask&&payload.type&&payload.id!=null){const cs=await self.clients.matchAll({type:'window',includeUncontrolled:true});cs.forEach(c=>{try{if(c.visibilityState==='visible'||c.focused)c.postMessage({type:'VT_NOTIF_ASK',payload});}catch(_){}});}}catch(_){}
       // fix6/decision4: category = the TAB KEY (workout/routine/task), preferring the worker-sent payload.category;
       // write BOTH the center item (WkInbox) AND the Notify ledger row so the tab filter + status line are correct.
       try{if(!swallow&&self.WkInbox&&self.WkInbox.add&&!(payload&&payload.id==='__demo__')&&!/^vt_demo_/.test(data.tag||'')){const cat=(payload&&payload.category)||(payload&&payload.type)||'אחר';const id=(payload&&payload.type&&payload.id!=null)?(payload.type+'_'+payload.id+'_'+(payload.stage||'')):((data.tag||'push')+'_'+Date.now());await self.WkInbox.add({id:id,ts:Date.now(),category:cat,title:data.title||'',body:data.body||'',deepLink:(payload&&payload.type==='workout')?'workout':null,eventId:(payload&&payload.eventId)||null,test:/בדיקה/.test(data.body||'')});}}catch(_){}   // 2d: sample (__demo__) pushes still pop, but never persist in the center
