@@ -232,7 +232,7 @@ export default {
           else if(tier>=2){ if(gcalPre&&gpre>=2)drop='budget'; else if(budget>=5)drop='budget'; }
         }
         if(drop){
-          if(drop==='quiet'&&isMorningFam(fam)){                         // morning families defer to the next 07:00
+          if(drop==='quiet'&&(isMorningFam(fam)||fam==='overdue')){      // morning families + overdue_ defer to the next 07:00
             notif.fireAt=next7(now); notif.deferred=(notif.deferred||0)+1;
             const ttl=Math.max(60,Math.ceil((new Date(notif.fireAt)-now)/1000)+3600);
             try{ await env.KV.put(key,JSON.stringify(notif),{expirationTtl:ttl}); bump(fam,'deferred'); }catch(_){}
@@ -255,12 +255,15 @@ export default {
           bump(fam,'failed:expired'); await env.KV.delete(key);          // 404/410 -> dead subscription, no retry
         } else {
           const age=now-new Date(notif.fireAt).getTime(), win=relWindowMs(fam);
-          if(age>win){ bump(fam,'failed'); await env.KV.delete(key); }   // older than its relevance window -> drop + record failed
+          // retry-write cap: at most MAX_RETRY re-puts per item (bounds KV writes even if a push keeps failing every tick).
+          if(age>win||(notif.attempts||0)>=5){ bump(fam,'failed'); await env.KV.delete(key); }   // past the window OR cap -> drop + record failed
           else{ notif.attempts=(notif.attempts||0)+1; try{ await env.KV.put(key,JSON.stringify(notif),{expirationTtl:Math.max(60,Math.ceil((win-age)/1000)+60)}); }catch(_){} }   // keep for the next tick
         }
       }
+      // KV write volume per user per tick: 2 counter puts (budget+gcalpre) + 1 stats put (batched: bump() mutates memory,
+      // one put here) + one put per DEFERRED item + at most MAX_RETRY(5) puts per still-failing item + the fire-once deletes.
       try{await env.KV.put(budKey,String(budget),{expirationTtl:172800});await env.KV.put(gpKey,String(gpre),{expirationTtl:172800});}catch(_){}
-      try{await env.KV.put(statsKey,JSON.stringify(stats),{expirationTtl:604800});}catch(_){}   // (5) per-family counters, 7-day TTL
+      try{await env.KV.put(statsKey,JSON.stringify(stats),{expirationTtl:604800});}catch(_){}   // (5) per-family counters, ONE put per user per tick, 7-day TTL
     }
   }
 };
