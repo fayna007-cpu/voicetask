@@ -123,7 +123,7 @@ export default {
         // nextDue later and is healed by the cron's SAFETY reconcile). Only ever lowers nextDue — never hides an earlier item.
         try{ var _earliest=Math.min.apply(null,notifications.filter(function(n){return n&&n.fireAt;}).map(function(n){return +new Date(n.fireAt);}));
           if(isFinite(_earliest)){ var _m=null; try{_m=JSON.parse(await env.KV.get('meta:sched')||'null');}catch(_){_m=null;}
-            if(!_m||_m.nextDue==null||_earliest<_m.nextDue) await env.KV.put('meta:sched',JSON.stringify({nextDue:_earliest,lastScan:(_m&&_m.lastScan)||0}),{expirationTtl:172800}); } }catch(_){}
+            if(!_m||_m.nextDue==null||_earliest<_m.nextDue) await env.KV.put('meta:sched',JSON.stringify({nextDue:_earliest}),{expirationTtl:172800}); } }catch(_){}
         return json({ok:true,stored});
       }
 
@@ -187,13 +187,15 @@ export default {
   async scheduled(_,env){
     const now=Date.now();
     // ── KV-BUDGET GATE (free plan: ~1000 list/day). A single meta key holds the earliest due time; when nothing is due
-    // we return after ONE get — no list, no put. We list ONLY on a due minute, plus a safety reconcile every SAFETY ms
-    // (the eventual-consistency fallback if meta:sched lost a concurrent update). Missing/invalid meta -> always scan.
-    const SAFETY=15*60000;
+    // we return after ONE get — no list, no put. We list ONLY on a due minute or on every 5th wall-clock minute (the
+    // stateless lost-update fallback). Missing/invalid meta -> always scan.
     const effMs=n=>Math.max(+new Date(n.fireAt),+(n.nextAttempt||0));   // retry backoff is respected in due-selection
     let _meta=null; try{_meta=JSON.parse(await env.KV.get('meta:sched')||'null');}catch(_){_meta=null;}
-    if(_meta&&_meta.nextDue!=null&&now<_meta.nextDue&&_meta.lastScan!=null&&(now-_meta.lastScan)<SAFETY) return;   // idle tick: ONE get total
-    const list=await env.KV.list({prefix:'notif:'});
+    // STATELESS safety: scan on the exact due minute (nextDue<=now), on every 5th wall-clock minute (recovers a lost
+    // nextDue update within 5 min — under the 10-min at-time window), or when meta is missing. No lastScan is stored.
+    const mod5=(new Date(now).getMinutes()%5===0);
+    if(_meta&&_meta.nextDue!=null&&now<_meta.nextDue&&!mod5) return;   // idle tick between reconciles: ONE get total
+    let list; try{ list=await env.KV.list({prefix:'notif:'}); }catch(e){ console.error('KV.list failed:',e); return; }   // quota/transient: do NOT advance meta, delete or mark anything; the next tick retries
     const _deleted={};   // ids removed this tick (so nextDue recompute ignores them)
     // group DUE notifs by user so quiet hours + the 3/day lock cap + priority can be enforced per user
     const due={}, allItems=[];
@@ -283,6 +285,6 @@ export default {
     // their nextAttempt, deferred ones their new fireAt) and store it, so the next idle ticks return after a single get.
     let nextDue=null;
     for(const it of allItems){ if(_deleted[it.name])continue; const t=effMs(it.notif); if(nextDue==null||t<nextDue)nextDue=t; }
-    try{ await env.KV.put('meta:sched',JSON.stringify({nextDue:nextDue,lastScan:now}),{expirationTtl:172800}); }catch(_){}
+    if(!_meta||_meta.nextDue!==nextDue){ try{ await env.KV.put('meta:sched',JSON.stringify({nextDue:nextDue}),{expirationTtl:172800}); }catch(_){} }   // write only when it changes (no put on a quiet %5 reconcile)
   }
 };
