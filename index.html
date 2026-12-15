@@ -3200,6 +3200,18 @@ function toggleNotifV53(on){ try{localStorage.setItem('vt_notif_v53',on?'1':'0')
 // never fires after an early start. begin() therefore calls this AFTER dispatching START; move/edit/delete/skip
 // reach the same reschedule through saveRoutines(). Gated on the V53 envelope so the kill switch restores old behavior.
 function nfWorkoutCancel(routineId,dateStr,reschedule){
+  try{
+    if(routineId!=null && dateStr){
+      var _occ=String(routineId)+'__'+dateStr;
+      // R46: record the (possibly late) manual session start -> the occurrence is resolved for scheduling (no re-ask)
+      // and its status reads "התחלתי · {hh}". Recorded once; a saved session is still the only real completion (R9).
+      if(typeof nfJourneyRecordAnswer==='function' && !(typeof nfJourneyResolved==='function'&&nfJourneyResolved('workout',_occ)))
+        nfJourneyRecordAnswer('workout',_occ,'session','start');
+      // R45: cancel the ALREADY-UPLOADED end-type pushes NOW (wk_end_/wk_repeat_/wk_rescue_ + the lead-ups) via Notify.cancelPush,
+      // not only skip them at the next build — a live workout is never asked to end.
+      if(typeof nfCancelOccurrence==='function') nfCancelOccurrence('workout',_occ);
+    }
+  }catch(_){}
   try{ if(window.Notify&&Notify.enabled()&&typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs(); }catch(_){}
 }
 window.nfWorkoutCancel=nfWorkoutCancel;
@@ -3445,6 +3457,7 @@ function nfJourneyLines(type,id){
             confirm_meeting:'אישרת שאתה זוכר · '+hh, confirm_workout:'אישרת שאתה מתכונן · '+hh,
             arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh,
             confirm_valid:'אישרת שהפגישה בתוקף · '+hh, onway:'דיווחת שאתה בדרך · '+hh };   // §4b v8 (Batch 3.1): עדיין בתוקף / בדרך
+    if(type==='workout'&&s.answer==='start'&&s.stage==='session'){ out.push('התחלתי · '+hh); return; }   // R46 §4d: a (late) manual session start
     var key=s.answer;
     if(type==='workout'&&s.answer==='notdone')key='wk_notdone';
     else if(s.answer==='confirm')key=(type==='workout')?'confirm_workout':'confirm_meeting';   // זוכר (meeting) vs מתכונן (workout)
@@ -3498,7 +3511,8 @@ function nfTrackerModel(type,occId,opts){
   var _last=nfJourneyLatestAnswer(type,occId), resolved=!!(_last&&/^(done|notdone|start|arrived|notarrived|cancelled)$/.test(_last.answer)), confirmed=nfJourneyHasConfirm(type,occId);
   // R47: the FINAL RESULT overrides the stages. Terminal kind is derived from the record AND the entity (opts.*),
   // so a manual ✓ / nfReconcileCompletions / late start+save that left no stage answer still turns every dot green.
-  var _posAns=!!(_last&&/^(done|arrived|start)$/.test(_last.answer)), _negAns=!!(_last&&/^(notdone|notarrived)$/.test(_last.answer)), _canAns=!!(_last&&_last.answer==='cancelled');
+  // positive COMPLETION = done/arrived only (a workout "start" begins but does NOT complete — completion is the saved session, opts.completed).
+  var _posAns=!!(_last&&/^(done|arrived)$/.test(_last.answer)), _negAns=!!(_last&&/^(notdone|notarrived)$/.test(_last.answer)), _canAns=!!(_last&&_last.answer==='cancelled');
   var completedOcc=_posAns||!!opts.completed, cancelledOcc=_canAns||!!opts.cancelled, negativeOcc=_negAns||!!opts.negative;
   resolved=resolved||completedOcc||cancelledOcc||negativeOcc;   // display-closed (never feeds scheduling)
   var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000;   // R: 48h+ unanswered = "לא נענה", not "waiting now"

@@ -1555,10 +1555,18 @@
     var sub = isHero ? heroSub(b) + '<div class="wk-hero-pad" aria-hidden="true"></div>' : '';
     // R38 (Batch 4): the display-only live journey tracker, derived from NF_JOURNEY + the occurrence record.
     var jtrack = ''; try { if (typeof window !== 'undefined' && window.nfWorkoutTrackerHtml) jtrack = window.nfWorkoutTrackerHtml(r, inst) || ''; } catch (e) { }
+    // R45 (Batch 5): a forgotten ACTIVE session shows only a PASSIVE line ("אימון פעיל · התחיל {hh}") with the end
+    // button — never a push or popup. The app never offers to end; the user ends it explicitly (resume -> finish).
+    var activeLine = '';
+    if (st === 'progress' && dft) {
+      var _sh = new Date(dft.s.startedAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: W.TZ });
+      activeLine = '<div class="wk-card-active" dir="rtl">אימון פעיל · התחיל <bdi dir="ltr">' + num(_sh) + '</bdi>'
+        + '<button class="wk-card-link" onclick="event.stopPropagation();Workout.start(' + arg + ')">סיום אימון</button></div>';
+    }
     // DONE = locked: no start action on the card (Workout.start refuses it too)
     return '<div class="wk-card wk-st-' + st + (isHero ? ' wk-hero' : '') + (isUp ? ' wk-up' : '') + '" data-wk-state="' + st + '"' + (st === 'done' ? '' : ' onclick="Workout.start(' + arg + ')"') + '>'
       + '<div class="wk-card-top"><span class="wk-card-tag"><span data-lux-ico="dumbbell" aria-hidden="true">🏋️</span> ' + h(r.name || '') + '</span><span class="wk-card-top-r">' + (isHero && st === 'locked' ? '' : '<span class="wk-card-time">' + num(time) + '</span>') + opts + '</span></div>'
-      + cap + '<div class="wk-card-h">' + head + '</div>' + (data ? '<div class="wk-card-d">' + data + '</div>' : '') + meta + cd + btn + warm + jtrack + sec + '</div>' + sub;
+      + cap + '<div class="wk-card-h">' + head + '</div>' + (data ? '<div class="wk-card-d">' + data + '</div>' : '') + activeLine + meta + cd + btn + warm + jtrack + sec + '</div>' + sub;
   }
   // the card's copy variables: HTML-safe, numerals in <bdi dir=ltr>; only what the owner's own data has (missing = left out)
   function copyVars(st, r, inst, dt, dayName, d, dft, done, prs, now, cdSpan, unlockAt) {
