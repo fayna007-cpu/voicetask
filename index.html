@@ -3670,11 +3670,15 @@ function nfTrackerTimeline(type,occId,opts){
     else if(s.kind==='opened'&&openedBy[s.stage]==null)openedBy[s.stage]=s;
     else if(s.kind==='answer')ansBy[s.stage]=s;
   });
+  var nowT=(opts&&opts.nowMs!=null)?opts.nowMs:Date.now();
   return m.dots.map(function(d,di){
     var shown=shownBy[d.stage], opened=openedBy[d.stage], a=ansBy[d.stage];
     var delivery = shown?((shown.surface==='banner'||shown.surface==='sheet'||shown.surface==='inapp')?'הוצגה':'נשלחה'):'';
     var openPart = opened?'נפתחה':(shown?'לא נפתחה':'');
-    var deliv = delivery?(delivery+(openPart?(' · '+openPart):'')):(openPart||'');
+    // R52 (never-sent detection): a stage due more than 3 min ago with NO delivery receipt and no answer -> "לא התקבלה"
+    // (distinct from "נשלחה · לא נפתחה", which means the push WAS received but not opened).
+    var notReceived = (!shown && !a && d.dueMs!=null && (nowT-d.dueMs)>=180000 && d.state!=='upcoming' && !m.completed && !m.cancelled);
+    var deliv = notReceived ? 'לא התקבלה' : (delivery?(delivery+(openPart?(' · '+openPart):'')):(openPart||''));
     // R47/R48(b): an unanswered stage reads its FINAL outcome, never a bare "ממתין", once the occurrence is resolved
     // or a LATER stage was answered.
     var ans;
@@ -4131,7 +4135,10 @@ async function nfOpenStatus(){try{
     +'<div class="nfs-card"><div class="nfs-k">העלאה אחרונה</div><div class="nfs-v '+(st?(st.ok?'nfs-ok':'nfs-bad'):'')+'">'+(st?((st.ok?'✓ הצליחה ':'✕ נכשלה ')+_nfHHMM(st.at)+' · '+(st.count||0)+' פריטים'):'טרם בוצעה העלאה')+'</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">מתוכנן באפליקציה (לא אומת בשרת)</div>'+(next.length?next.map(n=>'<div class="nfs-row"><span>'+esc((window.Notify?Notify.strip(n.title||''):(n.title||'')).slice(0,32))+'</span><span>'+_nfHHMM(+new Date(n.fireAt))+'</span></div>').join(''):'<div class="nfs-v">אין התראות מתוזמנות</div>')+'</div>'
     +'<div class="nfs-card"><button type="button" class="nfs-btn" id="nfsTestBtn">שלח בדיקה עוד דקה</button><div class="nfs-result" id="nfsResult" aria-live="polite"></div></div>'
+    +'<div class="nfs-card"><div class="nfs-k">מסירת התראות בשרת (7 ימים)</div><div id="nfsDelivery">טוען…</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">יומן העלאות (7 ימים אחרונים)</div><div id="nfsJournal"></div></div>';
+  // R52: the worker's per-family delivery counters (scheduled/sent/failed/dropped/deferred) from the existing /debug path.
+  try{ nfRenderDelivery(body.querySelector('#nfsDelivery')); }catch(_){}
   const btn=body.querySelector('#nfsTestBtn'),res=body.querySelector('#nfsResult');
   if(btn)btn.onclick=()=>{btn.disabled=true;nfSelfTest(res).finally(()=>{try{btn.disabled=false;}catch(_){}});};
   // C6 journal: trigger, item count, timed task/workout ids+times, result, cleanup kept-set
@@ -4139,6 +4146,23 @@ async function nfOpenStatus(){try{
     jEl.innerHTML=J.length?J.slice(0,20).map(e=>{const tm=_nfHHMM(e.at);const timed=(e.timed||[]).map(x=>esc(x.id)+'@'+_nfHHMM(+new Date(x.t))).join(', ');const extra=e.result==='skipped'?('דולג '+JSON.stringify(e.reason||{})):e.trigger==='cleanup-sweep'?('ניקוי · שמר '+(e.keptCount||0)):((e.count||0)+' פריטים'+(timed?' · '+timed:''));return '<div class="nfs-row"><span>'+esc(e.trigger||'')+(e.result?' ['+esc(e.result)+']':'')+'</span><span>'+tm+'</span></div>'+(extra?'<div style="font-size:11px;color:rgba(235,235,245,.5);margin:-2px 0 4px">'+esc(extra)+'</div>':'');}).join(''):'<div class="nfs-v">אין רשומות עדיין</div>';
   }catch(_){}
 }catch(e){try{toast('מצב התראות: '+(e&&e.message));}catch(_){}}}
+// R52: fetch + render the 7-day per-family delivery counters from the worker's existing GET /debug status path.
+async function nfRenderDelivery(el){ if(!el)return;
+  try{
+    const userId=(typeof getPushUserId==='function')?getPushUserId():((window.gAuth&&gAuth.email)||'anon');
+    const r=await pushFetch('/debug?userId='+encodeURIComponent(userId),{method:'GET'});
+    const d=r&&r.ok?await r.json():null; const ds=(d&&d.deliveryStats)||null;
+    if(!ds||!Object.keys(ds).length){ el.innerHTML='<div class="nfs-v">אין נתוני מסירה עדיין</div>'; return; }
+    // aggregate across the days into one per-family total
+    const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const agg={}; Object.keys(ds).forEach(day=>{ const fams=ds[day]||{}; Object.keys(fams).forEach(f=>{ agg[f]=agg[f]||{}; const o=fams[f]||{}; Object.keys(o).forEach(k=>{ agg[f][k]=(agg[f][k]||0)+o[k]; }); }); });
+    const FAM={tat:'משימה · בשעה',fup_task:'משימה · מעקב',tmorning:'משימה · בוקר',overdue:'משימה · באיחור',mhead:'פגישה · תזכורת',mearly:'פגישה · אישור',mrepeat:'פגישה · חזרה',mend:'פגישה · סיום',wk_timetogo:'אימון · התחלה',wk_repeat:'אימון · חזרה',wk_rescue:'אימון · תזכורת',wk_end:'אימון · סיום',wk_warmup:'אימון · חימום',wk_unlock:'אימון · הכנה',wk_eveningBefore:'אימון · ערב',wk_morning:'אימון · בוקר',rmorning:'שגרה · בוקר',rslot:'שגרה · בשעה',fup_r:'שגרה · מעקב'};
+    el.innerHTML=Object.keys(agg).sort().map(f=>{ const o=agg[f], sent=o.sent||0, fail=(o.failed||0)+(o['failed:expired']||0), dq=o['dropped:quiet']||0, db=o['dropped:budget']||0, def=o.deferred||0;
+      const bad=fail||dq||db; const tag=bad?'nfs-bad':'nfs-ok';
+      const parts=['נשלחו '+sent]; if(fail)parts.push('נכשלו '+fail); if(def)parts.push('נדחו ל-07:00 '+def); if(dq)parts.push('הושתקו(שקט) '+dq); if(db)parts.push('הושתקו(תקרה) '+db);
+      return '<div class="nfs-row"><span>'+esc(FAM[f]||f)+'</span><span class="'+tag+'">'+esc(parts.join(' · '))+'</span></div>'; }).join('');
+  }catch(_){ el.innerHTML='<div class="nfs-v">לא ניתן לטעון נתוני מסירה</div>'; }
+}
 // real-path self-test: a +60s push through build->upload->worker->SW. Marked test (tag vt_demo_*): never persists, never counts.
 async function nfSelfTest(resultEl){
   if(!('Notification'in window)||Notification.permission!=='granted'){if(resultEl)resultEl.textContent='אין הרשאת התראות';return;}
