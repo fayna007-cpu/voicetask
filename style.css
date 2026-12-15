@@ -3147,3 +3147,10 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .nje-foot button{flex:1;padding:12px;border-radius:14px;font-size:15px;font-weight:800;font-family:inherit;cursor:pointer;border:1px solid var(--border2)}
 .nje-cancel{background:var(--surface2);color:var(--muted)}
 .nje-save{background:var(--accent);border-color:var(--accent);color:oklch(0.12 0.007 45)}
+/* R54 (Batch 5): the good-set / PR confetti overlay — canvas, pointer-events none, self-removing. Appended (visual-freeze). */
+.wk-confetti{position:fixed;inset:0;pointer-events:none;z-index:9400}
+.wk-confetti-glow{position:fixed;inset:0;pointer-events:none;z-index:9400;background:radial-gradient(circle at 50% 42%,oklch(0.82 0.15 85 / .35) 0%,transparent 55%);animation:wk-glow .7s ease-out forwards}
+@keyframes wk-glow{0%{opacity:0}30%{opacity:1}100%{opacity:0}}
+.wk-set-flash{animation:wk-set-flash .6s ease-out}
+@keyframes wk-set-flash{0%{background:oklch(0.82 0.15 85 / .35)}100%{background:transparent}}
+@media (prefers-reduced-motion:reduce){.wk-confetti{display:none}}
