@@ -3452,6 +3452,7 @@ function nfJourneyLines(type,id){
   rec.stages.filter(function(s){return s.kind==='answer';}).forEach(function(s){
     var hh=_nfHHfromMs(s.answeredAt||s.at), dt=s.moveTo?new Date(s.moveTo).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
     var L={ done:'סימנת בוצע · '+hh, notdone:'סימנת לא בוצע · '+hh, remind:'ביקשת תזכורת חוזרת · '+hh, move:'דחית ל-'+dt+' · '+hh,
+            manual:'סומן ידנית · '+hh,   // R49 §4d: a stage marked in the "עריכת מסע" editor
             ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh,
             // §4b Batch 3 lines
             confirm_meeting:'אישרת שאתה זוכר · '+hh, confirm_workout:'אישרת שאתה מתכונן · '+hh,
@@ -3559,9 +3560,78 @@ function nfTrackerModel(type,occId,opts){
     if(_aw.length>1){ var _near=_aw.reduce(function(a,b){return b.dueMs>=a.dueMs?b:a;}); _aw.forEach(function(d){ if(d!==_near)d.stale=true; }); }
   }
   var lastLines=nfJourneyLines(type,occId), lastAnswerLine=lastLines.length?lastLines[lastLines.length-1]:'';
-  return { jkey:jkey, type:type, dots:dots, resolved:resolved, completed:completedOcc, cancelled:cancelledOcc, negative:negativeOcc, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
+  return { jkey:jkey, type:type, occId:occId, meeting:meeting, dots:dots, resolved:resolved, completed:completedOcc, cancelled:cancelledOcc, negative:negativeOcc, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
 }
 window.nfTrackerModel=nfTrackerModel;
+// R50 (§4d): each dot's plain-Hebrew meaning (keyed by jkey + the §4c dot label; times come from NF_JOURNEY, never typed).
+var NF_DOT_MEAN={
+  meeting:{'חימום':'תזכורת מוקדמת: רק מזכירה שיש פגישה','אישור':'קרוב לפגישה: האם היא עדיין בתוקף?','שעה':'שעת הפגישה: האם היא מתקיימת?','חזרה':'תזכורת חוזרת אם לא ענית','סיום':'אחרי הפגישה: האם הגעת?'},
+  workout:{'ערב לפני':'תזכורת בערב שלפני','בוקר':'תזכורת בבוקר האימון','חימום':'קרוב לאימון: להתכונן?','התכוננות':'תזכורת קצרה, מידע בלבד','התחלה':'שעת האימון: להתחיל?','חזרה':'תזכורת אם לא התחלת','סיום':'אחרי הזמן המתוכנן: בוצע?'},
+  task:{'תזכורת':'לפני השעה: אני מטפל בזה?','שעה':'בשעה: האם בוצע?','מעקב':'תזכורת חוזרת אם לא ענית'}
+};
+function nfDotMeaning(jkey,label){ var m=NF_DOT_MEAN[jkey]||{}; return m[label]||''; }
+window.nfDotMeaning=nfDotMeaning;
+// R49: remove a MANUAL mark for one stage (un-toggling the "בוצע" toggle and saving restores the previous state).
+function nfJourneyUnmarkManual(type,id,stage){ try{ var all=nfJourneyAll(),k=nfJourneyKey(type,id),rec=all[k]; if(!rec||!rec.stages)return;
+  rec.stages=rec.stages.filter(function(s){ return !(s.kind==='answer'&&s.stage===stage&&s.answer==='manual'); }); all[k]=rec; nfJourneySave(all); }catch(_){} }
+window.nfJourneyUnmarkManual=nfJourneyUnmarkManual;
+// R49: the ATOMIC save of the "עריכת מסע" editor. checked = the set of stages toggled ON at save; allDone = "כל המשימה הושלמה".
+// Each newly-checked stage writes a 'manual' answer ("סומן ידנית · hh"); un-checking a manual mark removes it; marking any
+// stage (or allDone) supersedes earlier stages and cancels their pending pushes (R48); allDone runs the ✓ completion (R47),
+// WITHOUT workout session stats/streak (nfComplete uses the silent routine-complete path). Nothing changes before this call.
+function nfJourneyEditorApply(type,id,checked,allDone){
+  try{
+    var rec=nfJourneyGet(type,id), stagesRec=(rec&&rec.stages)||[];
+    var answeredReal={}, markedNow={};
+    stagesRec.forEach(function(s){ if(s.kind==='answer'){ if(s.answer==='manual')markedNow[s.stage]=1; else answeredReal[s.stage]=1; } });
+    var set={}; (checked||[]).forEach(function(st){ set[st]=1; });
+    var changed=false, anyMark=false;
+    // newly checked (and not already answered for real) -> manual mark
+    Object.keys(set).forEach(function(st){ if(!answeredReal[st]&&!markedNow[st]){ nfJourneyRecordAnswer(type,id,st,'manual'); changed=true; anyMark=true; } });
+    // previously-manual stage now unchecked -> remove the manual mark (restore)
+    Object.keys(markedNow).forEach(function(st){ if(!set[st]){ nfJourneyUnmarkManual(type,id,st); changed=true; } });
+    if(anyMark){ try{ nfCancelOccurrence(type,id); }catch(_){} }   // supersede earlier + cancel pending (R48)
+    if(allDone){ try{ nfComplete(type,id); }catch(_){} try{ nfCancelOccurrence(type,id); }catch(_){} changed=true; }   // R47 completion, no workout stats
+    if(changed){ try{ if(typeof render==='function')render(); }catch(_){} }
+    return changed;
+  }catch(e){ console.warn('[nf:editor]',e); return false; }
+}
+window.nfJourneyEditorApply=nfJourneyEditorApply;
+// R49/R50: the "עריכת מסע" editor sheet — one row per stage (label + §4d meaning + planned time + state + a "בוצע" toggle),
+// a "כל המשימה הושלמה" toggle, a colour legend, and שמור / ביטול. Nothing changes until שמור (-> nfJourneyEditorApply).
+function nfOpenJourneyEditor(type,id){
+  try{
+    if(!document||!document.body)return false;
+    var meta=(typeof nfOccMeta==='function')?nfOccMeta(type,id):null; if(!meta||meta.T==null)return false;
+    var mdl=nfTrackerModel(type,id,{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,completed:meta.completed,cancelled:meta.cancelled,negative:meta.negative,nowMs:Date.now()});
+    if(!mdl||!mdl.dots.length)return false;
+    var esc=_nfEscTxt, STT={done:'בוצע',awaiting:'מחכה',upcoming:'בהמשך',negative:'לא בוצע',cancelled:'בוטל',skipped:'דולג'};
+    var rows=mdl.dots.map(function(d){
+      var mean=nfDotMeaning(mdl.jkey,d.label), planned=d.hh||(d.dueMs!=null?_nfHHfromMs(d.dueMs):'');
+      return '<label class="nje-row"><input type="checkbox" class="nje-cb" data-stage="'+esc(d.stage)+'" aria-label="'+esc(d.label+' · '+(mean||''))+'"'+(d.state==='done'?' checked':'')+'>'
+        +'<span class="nje-main"><span class="nje-t">'+esc(d.label)+(planned?' · '+esc(planned):'')+'</span><span class="nje-m">'+esc(mean)+'</span></span>'
+        +'<span class="nje-st nj-dot-'+d.state+'">'+esc(STT[d.state]||'')+'</span></label>';
+    }).join('');
+    var ov=document.createElement('div'); ov.className='nje-ov'; ov.setAttribute('dir','rtl');
+    ov.innerHTML='<div class="nje-sheet" role="dialog" aria-label="עריכת מסע"><div class="nje-top"><button type="button" class="nje-x" aria-label="סגור">✕</button><h2>עריכת מסע</h2></div>'
+      +'<div class="nje-scroll">'+rows
+      +'<label class="nje-row nje-all"><input type="checkbox" class="nje-alldone" aria-label="כל המשימה הושלמה"><span class="nje-main"><span class="nje-t">כל המשימה הושלמה</span></span></label>'
+      +'<div class="nje-legend">ירוק = בוצע · כתום פועם = מחכה לך · אפור = בהמשך או דולג · אדום = לא בוצע · מחוק = בוטל</div></div>'
+      +'<div class="nje-foot"><button type="button" class="nje-cancel">ביטול</button><button type="button" class="nje-save">שמור</button></div></div>';
+    document.body.appendChild(ov);
+    var close=function(){ try{ ov.remove(); }catch(_){} };
+    ov.querySelector('.nje-x').onclick=close; ov.querySelector('.nje-cancel').onclick=close;
+    ov.addEventListener('click',function(e){ if(e.target===ov)close(); });
+    ov.querySelector('.nje-save').onclick=function(){
+      var checked=[].slice.call(ov.querySelectorAll('.nje-cb')).filter(function(c){return c.checked;}).map(function(c){return c.getAttribute('data-stage');});
+      var allDone=!!(ov.querySelector('.nje-alldone')||{}).checked;
+      try{ nfJourneyEditorApply(type,id,checked,allDone); }catch(_){}
+      close();
+    };
+    return true;
+  }catch(e){ console.warn('[nf:editor-open]',e); return false; }
+}
+window.nfOpenJourneyEditor=nfOpenJourneyEditor;
 // §4c STATUS LINE (R39): one plain-Hebrew sentence + the last answer line. Never the bare "ממתין לאישור".
 function nfTrackerStatus(model,opts){
   if(!model)return {main:'',last:''};
@@ -3620,10 +3690,13 @@ function nfTrackerHtml(model,opts){
   if(!model||!model.dots||!model.dots.length)return '';
   opts=opts||{}; var mini=!!opts.mini, statusTxt=nfStatusLine(model,opts);   // R53: the one shared "סטטוס:" line (card = center = history)
   var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'', skipped:'' };
+  // R49/R50: each dot is a button that opens the "עריכת מסע" editor; its aria-label carries the §4d meaning (VoiceOver).
+  var _ed=(model.occId!=null)?(' onclick="try{nfOpenJourneyEditor(\''+model.type+'\',\''+_nfAttr(String(model.occId))+'\')}catch(_){}"'):'';
   var dotsHtml=model.dots.map(function(d){
     var cls='nj-dot nj-dot-'+d.state+(d.stale?' nj-dot-stale':''), lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
-    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל',skipped:'דולג'}[d.state]||''));
-    return '<div class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</div>';
+    var mean=(typeof nfDotMeaning==='function')?nfDotMeaning(model.jkey,d.label):'';
+    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל',skipped:'דולג'}[d.state]||''))+(mean?(' · '+mean):'')+' · פתח עריכת מסע';
+    return '<'+(_ed?'button':'div')+' type="button" class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"'+_ed+'><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</'+(_ed?'button':'div')+'>';
   }).join('<span class="nj-dot-sep" aria-hidden="true"></span>');
   var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(statusTxt)+'</div>');
   return '<div class="nj-tracker'+(mini?' nj-tracker-mini':'')+'" dir="rtl" aria-label="מסע ההתראה"><div class="nj-dots" role="list">'+dotsHtml+'</div>'+statusHtml+'</div>';
