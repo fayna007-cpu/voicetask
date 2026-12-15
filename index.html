@@ -3574,6 +3574,24 @@ function nfTrackerStatus(model,opts){
   return {main:'',last:''};
 }
 window.nfTrackerStatus=nfTrackerStatus;
+// R53 (§4d): THE one always-current status line. Prefix "סטטוס:". Shared by the home card, the center row and the
+// history view, derived at render from the model (record + entity + clock), never from the ledger. Replaces the bare chip.
+function nfStatusLine(model,opts){
+  if(!model)return '';
+  opts=opts||{}; var last=model.lastAnswerLine||'';
+  if(model.cancelled)return 'סטטוס: בוטל';
+  if(model.completed)return 'סטטוס: הושלם · '+last;
+  if(model.negative)return 'סטטוס: '+last;                                   // the negative journey line already says "סימנת שלא..."
+  var dots=model.dots||[];
+  // nearest awaiting (latest past-due) = the only current ask (R48)
+  var aw=null; dots.forEach(function(d){ if(d.state==='awaiting'&&(aw==null||d.dueMs>=aw.dueMs))aw=d; });
+  if(aw){ return aw.stale ? ('סטטוס: לא נענה · לא ענית על: '+aw.q) : ('סטטוס: מחכה לתשובה שלך: '+aw.q); }
+  var up=null; dots.forEach(function(d){ if(d.state==='upcoming'&&(up==null||d.dueMs<up.dueMs))up=d; });
+  if(up){ var nxt='הבא: '+up.hh+' '+up.label; return last?('סטטוס: '+last+' · '+nxt):('סטטוס: טרם התחיל · '+nxt); }
+  if(last)return 'סטטוס: '+last;
+  return 'סטטוס: טרם התחיל';
+}
+window.nfStatusLine=nfStatusLine;
 // map a negative stage to its button label (§4c "סימנת: {button label}").
 function nfBtnLabel(jkey,stage,kind){
   if(jkey==='workout')return 'לא אתאמן';
@@ -3584,14 +3602,14 @@ function nfDotStateForAnswer_isAnsweredCancel(model,d){ return d.stage!=null; } 
 // HTML for the dot row + status line (R38/R39/R40). Shared by the home card and the center mini-tracker.
 function nfTrackerHtml(model,opts){
   if(!model||!model.dots||!model.dots.length)return '';
-  opts=opts||{}; var mini=!!opts.mini, st=nfTrackerStatus(model,opts);
+  opts=opts||{}; var mini=!!opts.mini, statusTxt=nfStatusLine(model,opts);   // R53: the one shared "סטטוס:" line (card = center = history)
   var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'', skipped:'' };
   var dotsHtml=model.dots.map(function(d){
     var cls='nj-dot nj-dot-'+d.state+(d.stale?' nj-dot-stale':''), lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
     var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל',skipped:'דולג'}[d.state]||''));
     return '<div class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</div>';
   }).join('<span class="nj-dot-sep" aria-hidden="true"></span>');
-  var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(st.main)+(st.last?('<div class="nj-status-last">'+_nfEscTxt(st.last)+'</div>'):'')+'</div>');
+  var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(statusTxt)+'</div>');
   return '<div class="nj-tracker'+(mini?' nj-tracker-mini':'')+'" dir="rtl" aria-label="מסע ההתראה"><div class="nj-dots" role="list">'+dotsHtml+'</div>'+statusHtml+'</div>';
 }
 window.nfTrackerHtml=nfTrackerHtml;
@@ -3708,6 +3726,7 @@ function nfCenterOcc(type,occId,meeting,nowMs){
   var mdl=meta?nfTrackerModel(type,occId,opts):null;
   var range=''; if(meta&&meta.T){ var s=new Date(meta.T), e=new Date(meta.T+((meta.durationMin!=null?meta.durationMin:NF_CFG.meetingDefaultDurationMin)*60000)); var f=function(d){return _nfHHfromMs(+d);}; range=f(s)+'–'+f(e); }
   return { chip:(meta?nfCenterOccChip(type,occId,opts):(nfJourneyLatestAnswer(type,occId)?nfCenterOccChip(type,occId,{T:Date.now()}):'ממתין לתשובה')),
+           status:(mdl?nfStatusLine(mdl,{nowMs:nowMs}):''),   // R53 §4d status line (replaces the center chip)
            tracker:(mdl?nfTrackerHtml(mdl,{mini:true,nowMs:nowMs}):''),
            timeline:(meta?nfTrackerTimeline(type,occId,opts):[]),
            range:range, meeting:(meta?meta.meeting:meeting) };

@@ -101,15 +101,17 @@
     function occCard(g) {
       var it = g.rep, oc = null;
       try { if (self.nfCenterOcc) oc = self.nfCenterOcc(g.type, g.occId, g.meeting, Date.now()); } catch (_) { }
-      var chip = oc && oc.chip ? oc.chip : (function () { try { return (self.nfCenterChip) ? self.nfCenterChip(it) : ''; } catch (_) { return ''; } })();
+      // R53: the header carries ONLY the type tag + time (no status chip); the one "סטטוס:" line lives under the title.
+      var status = oc && oc.status ? oc.status : '';
       var tracker = oc && oc.tracker ? oc.tracker : '';
       var range = oc && oc.range ? oc.range : '';
       var tl = (oc && oc.timeline) || [];
       var tlHtml = tl.length ? '<div class="wk-nc-timeline">' + tl.map(function (r) { return '<div class="wk-nc-tl-row"><bdi dir="ltr">' + esc(r.line) + '</bdi></div>'; }).join('') + '</div>' : '';
       var cat = g.meeting ? 'meeting' : g.category;
       return '<div class="wk-nc-card wk-nc-occ' + (g.unread ? ' unread' : '') + '" data-id="' + esc(it.id) + '" data-ids="' + esc(g.ids.join(',')) + '" data-link="' + esc(it.deepLink || '') + '">'
-        + '<div class="wk-nc-head">' + catLabel(cat) + (chip ? '<span class="wk-nc-chip-outcome">' + esc(chip) + '</span>' : '') + '<span class="wk-nc-time">' + (g.unread ? '<span class="wk-nc-dot" aria-label="חדש"></span>' : '') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'
+        + '<div class="wk-nc-head">' + catLabel(cat) + '<span class="wk-nc-time">' + (g.unread ? '<span class="wk-nc-dot" aria-label="חדש"></span>' : '') + '<bdi dir="ltr">' + esc(hhmm(it.ts)) + '</bdi></span></div>'
         + '<div class="wk-nc-title">' + esc(it.title) + (range ? ' <span class="wk-nc-range"><bdi dir="ltr">' + esc(range) + '</bdi></span>' : '') + '</div>'
+        + (status ? '<div class="wk-nc-status-line">' + esc(status) + '</div>' : '')
         + tracker
         + tlHtml
         + '<div class="wk-nc-acts"><button class="wk-nc-act" data-act="open" data-id="' + esc(it.id) + '">פתח</button><button class="wk-nc-act" data-act="snooze" data-id="' + esc(it.id) + '">דחה</button></div>'
