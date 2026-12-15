@@ -3116,3 +3116,6 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .task-view-seg{display:flex;gap:6px;padding:10px 16px 0;direction:rtl}
 .tv-seg{flex:1 1 0;min-width:0;padding:9px 10px;border-radius:50px;border:1px solid var(--border2);background:var(--surface);color:var(--muted);font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation;min-height:40px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tv-seg.on{background:var(--accent);border-color:var(--accent);color:oklch(0.12 0.007 45)}
+/* R47 (Batch 5): a "דולג" skipped stage after a negative end — gray, NO strike, no fill (distinct from cancelled=struck, upcoming=future). Appended (visual-freeze). */
+.nj-dot-skipped .nj-dot-mark{background:transparent;border-color:var(--border2);color:var(--muted);animation:none;box-shadow:none}
+.nj-dot-skipped .nj-dot-lbl{color:var(--muted)}

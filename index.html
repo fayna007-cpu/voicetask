@@ -3494,6 +3494,11 @@ function nfTrackerModel(type,occId,opts){
   // display-level "closed": the occurrence has a terminal answer. Includes notarrived (a missed meeting is closed for
   // display) — a superset of nfJourneyResolved, which stays byte-identical (R44). This never feeds scheduling.
   var _last=nfJourneyLatestAnswer(type,occId), resolved=!!(_last&&/^(done|notdone|start|arrived|notarrived|cancelled)$/.test(_last.answer)), confirmed=nfJourneyHasConfirm(type,occId);
+  // R47: the FINAL RESULT overrides the stages. Terminal kind is derived from the record AND the entity (opts.*),
+  // so a manual ✓ / nfReconcileCompletions / late start+save that left no stage answer still turns every dot green.
+  var _posAns=!!(_last&&/^(done|arrived|start)$/.test(_last.answer)), _negAns=!!(_last&&/^(notdone|notarrived)$/.test(_last.answer)), _canAns=!!(_last&&_last.answer==='cancelled');
+  var completedOcc=_posAns||!!opts.completed, cancelledOcc=_canAns||!!opts.cancelled, negativeOcc=_negAns||!!opts.negative;
+  resolved=resolved||completedOcc||cancelledOcc||negativeOcc;   // display-closed (never feeds scheduling)
   var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000;   // R: 48h+ unanswered = "לא נענה", not "waiting now"
   var dots=[];
   // R38: an early "תזכורת" dot ONLY if the record shows a pre-reminder leg was delivered/answered (data-driven, not hard-coded).
@@ -3522,8 +3527,23 @@ function nfTrackerModel(type,occId,opts){
     dots.push({ key:st.key, stage:st.stage, label:(NF_DOT_LABELS[jkey]&&NF_DOT_LABELS[jkey][st.key])||st.key,
       state:state, stale:stale, dueMs:dueMs, hh:hh, q:(NF_DOT_Q[jkey]&&NF_DOT_Q[jkey][st.key])||'' });
   });
+  // ── R47 final-result override + R48 nearest-stage (derived at render) ──────────────────────────
+  if(completedOcc){
+    dots.forEach(function(d){ d.state='done'; d.stale=false; });                           // positive end -> every dot GREEN
+  } else if(cancelledOcc){
+    dots.forEach(function(d){ d.state='cancelled'; d.stale=false; });                        // cancelled -> gray struck
+  } else if(negativeOcc){
+    var _di=-1; dots.forEach(function(d,i){ var a=ansBy[d.stage]; if(a&&/^(notdone|notarrived)$/.test(a.answer))_di=i; });
+    dots.forEach(function(d,i){ var a=ansBy[d.stage];
+      if(i===_di){ d.state='negative'; d.stale=false; }
+      else if(!a){ d.state=(_di>=0&&i<_di)?'skipped':'cancelled'; d.stale=false; } });   // earlier unanswered = גרוע "דולג"; later = struck
+  } else {
+    // R48: at most ONE pulsing awaiting dot — the nearest (latest past-due). Earlier past unanswered go static ("לא נענה").
+    var _aw=dots.filter(function(d){return d.state==='awaiting';});
+    if(_aw.length>1){ var _near=_aw.reduce(function(a,b){return b.dueMs>=a.dueMs?b:a;}); _aw.forEach(function(d){ if(d!==_near)d.stale=true; }); }
+  }
   var lastLines=nfJourneyLines(type,occId), lastAnswerLine=lastLines.length?lastLines[lastLines.length-1]:'';
-  return { jkey:jkey, type:type, dots:dots, resolved:resolved, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
+  return { jkey:jkey, type:type, dots:dots, resolved:resolved, completed:completedOcc, cancelled:cancelledOcc, negative:negativeOcc, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
 }
 window.nfTrackerModel=nfTrackerModel;
 // §4c STATUS LINE (R39): one plain-Hebrew sentence + the last answer line. Never the bare "ממתין לאישור".
@@ -3565,10 +3585,10 @@ function nfDotStateForAnswer_isAnsweredCancel(model,d){ return d.stage!=null; } 
 function nfTrackerHtml(model,opts){
   if(!model||!model.dots||!model.dots.length)return '';
   opts=opts||{}; var mini=!!opts.mini, st=nfTrackerStatus(model,opts);
-  var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'' };
+  var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'', skipped:'' };
   var dotsHtml=model.dots.map(function(d){
     var cls='nj-dot nj-dot-'+d.state+(d.stale?' nj-dot-stale':''), lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
-    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל'}[d.state]||''));
+    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל',skipped:'דולג'}[d.state]||''));
     return '<div class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</div>';
   }).join('<span class="nj-dot-sep" aria-hidden="true"></span>');
   var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(st.main)+(st.last?('<div class="nj-status-last">'+_nfEscTxt(st.last)+'</div>'):'')+'</div>');
@@ -3582,7 +3602,8 @@ function nfTaskTrackerHtml(task,opts){
   try{
     if(!task||!task.datetime)return '';
     var T=+new Date(task.datetime); if(!isFinite(T))return '';
-    var m=nfTrackerModel('task',task.id,{T:T,durationMin:(task.durationMin!=null?task.durationMin:(task.meeting?NF_CFG.meetingDefaultDurationMin:undefined)),meeting:!!task.meeting,nowMs:(opts&&opts.nowMs)});
+    var m=nfTrackerModel('task',task.id,{T:T,durationMin:(task.durationMin!=null?task.durationMin:(task.meeting?NF_CFG.meetingDefaultDurationMin:undefined)),meeting:!!task.meeting,nowMs:(opts&&opts.nowMs),
+      completed:!!task.completed, cancelled:(task.meetingStatus==='cancelled'), negative:!!task.notDone});   // R47: entity result overrides dots
     return nfTrackerHtml(m,opts);
   }catch(_){ return ''; }
 }
@@ -3598,7 +3619,8 @@ function nfWorkoutTrackerHtml(r,inst,opts){
     var wkClock={morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')};
     var cands=[String(r.id)+'__'+(inst.dt||''),String(r.id)+'__'+(inst.datetime||''),String(r.id)+'__'+(inst.dateStr||'')];
     var occId=cands.find(function(c){ return c.slice(-2)!=='__'&&nfJourneyGet('workout',c); })||(String(r.id)+'__'+(inst.dt||inst.datetime||inst.dateStr||''));
-    var m=nfTrackerModel('workout',occId,{T:T,durationMin:dur,wkClock:wkClock,offMin:offMin,meeting:false,nowMs:(opts&&opts.nowMs)});
+    var m=nfTrackerModel('workout',occId,{T:T,durationMin:dur,wkClock:wkClock,offMin:offMin,meeting:false,nowMs:(opts&&opts.nowMs),
+      completed:!!inst.completed});   // R47: a completed workout occurrence -> all dots green
     return nfTrackerHtml(m,opts);
   }catch(_){ return ''; }
 }
@@ -3667,7 +3689,8 @@ function nfOccMeta(type,occId,meetingHint){
   try{
     if(type==='task'){
       var t=(tasks||[]).find(function(x){return String(x.id)===String(occId);}); if(!t||!t.datetime)return null;
-      return { T:+new Date(t.datetime), durationMin:(t.durationMin!=null?t.durationMin:(t.meeting?NF_CFG.meetingDefaultDurationMin:undefined)), wkClock:null, meeting:!!t.meeting };
+      return { T:+new Date(t.datetime), durationMin:(t.durationMin!=null?t.durationMin:(t.meeting?NF_CFG.meetingDefaultDurationMin:undefined)), wkClock:null, meeting:!!t.meeting,
+        completed:!!t.completed, cancelled:(t.meetingStatus==='cancelled'), negative:!!t.notDone };   // R47 entity result
     }
     var p=String(occId).split('__'), rid=p[0], dt=p.slice(1).join('__');
     var r=(routines||[]).find(function(x){return String(x.id)===String(rid);}); if(!r)return null;
@@ -3680,7 +3703,8 @@ function nfOccMeta(type,occId,meetingHint){
 window.nfOccMeta=nfOccMeta;
 // R41 one-call builder for the center: given a parsed occurrence, return {chip, tracker, timeline, title, range, type, meeting}.
 function nfCenterOcc(type,occId,meeting,nowMs){
-  var meta=nfOccMeta(type,occId,meeting); var opts=meta?{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,nowMs:nowMs}:{T:null,meeting:meeting,nowMs:nowMs};
+  var meta=nfOccMeta(type,occId,meeting); var opts=meta?{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,nowMs:nowMs,
+    completed:meta.completed, cancelled:meta.cancelled, negative:meta.negative}:{T:null,meeting:meeting,nowMs:nowMs};   // R47 entity result into the center model
   var mdl=meta?nfTrackerModel(type,occId,opts):null;
   var range=''; if(meta&&meta.T){ var s=new Date(meta.T), e=new Date(meta.T+((meta.durationMin!=null?meta.durationMin:NF_CFG.meetingDefaultDurationMin)*60000)); var f=function(d){return _nfHHfromMs(+d);}; range=f(s)+'–'+f(e); }
   return { chip:(meta?nfCenterOccChip(type,occId,opts):(nfJourneyLatestAnswer(type,occId)?nfCenterOccChip(type,occId,{T:Date.now()}):'ממתין לתשובה')),
