@@ -119,6 +119,11 @@ export default {
           await env.KV.put(`notif:${n.id}`,JSON.stringify(rec),{expirationTtl:ttl});
           stored++;
         }
+        // KV-budget: lower meta:sched.nextDue so the cron scans when these fire (read-modify-write; a lost update only makes
+        // nextDue later and is healed by the cron's SAFETY reconcile). Only ever lowers nextDue — never hides an earlier item.
+        try{ var _earliest=Math.min.apply(null,notifications.filter(function(n){return n&&n.fireAt;}).map(function(n){return +new Date(n.fireAt);}));
+          if(isFinite(_earliest)){ var _m=null; try{_m=JSON.parse(await env.KV.get('meta:sched')||'null');}catch(_){_m=null;}
+            if(!_m||_m.nextDue==null||_earliest<_m.nextDue) await env.KV.put('meta:sched',JSON.stringify({nextDue:_earliest}),{expirationTtl:172800}); } }catch(_){}
         return json({ok:true,stored});
       }
 
@@ -163,10 +168,12 @@ export default {
     if(path==='/debug'&&req.method==='GET'){
       const userId=url.searchParams.get('userId')||'anon';
       const sub=await env.KV.get(`sub:${userId}`);
-      const notifList=await env.KV.list({prefix:'notif:'});
-      const notifs=[];
-      for(const{name}of notifList.keys){try{const v=await env.KV.get(name);if(v){const p=JSON.parse(v);if(p.userId===userId)notifs.push({key:name,...p});}}catch(_){}}
-      return json({hasSubscription:!!sub,pendingNotifs:notifs});
+      // KV-budget: NO list() in this client-facing path. The 7-day per-family delivery counters are read by key (gets only)
+      // and surfaced through this EXISTING status path (no new endpoint) for the client's "מצב התראות" counter.
+      const ymdTZ=ts=>{try{return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(ts);}catch(_){return new Date(ts).toISOString().slice(0,10);}};
+      const deliveryStats={};
+      for(let d=0;d<7;d++){const day=ymdTZ(Date.now()-d*86400000);try{const s=await env.KV.get(`stats:${userId}:${day}`);if(s)deliveryStats[day]=JSON.parse(s);}catch(_){}}
+      return json({hasSubscription:!!sub,deliveryStats});
     }
 
     return json({error:'not found',path},404);
@@ -179,12 +186,24 @@ export default {
   // Runs every minute — sends due notifications
   async scheduled(_,env){
     const now=Date.now();
-    const list=await env.KV.list({prefix:'notif:'});
+    // ── KV-BUDGET GATE (free plan: ~1000 list/day). A single meta key holds the earliest due time; when nothing is due
+    // we return after ONE get — no list, no put. We list ONLY on a due minute or on every 5th wall-clock minute (the
+    // stateless lost-update fallback). Missing/invalid meta -> always scan.
+    const effMs=n=>Math.max(+new Date(n.fireAt),+(n.nextAttempt||0));   // retry backoff is respected in due-selection
+    let _meta=null; try{_meta=JSON.parse(await env.KV.get('meta:sched')||'null');}catch(_){_meta=null;}
+    // STATELESS safety: scan on the exact due minute (nextDue<=now), on every 5th wall-clock minute (recovers a lost
+    // nextDue update within 5 min — under the 10-min at-time window), or when meta is missing. No lastScan is stored.
+    const mod5=(new Date(now).getMinutes()%5===0);
+    if(_meta&&_meta.nextDue!=null&&now<_meta.nextDue&&!mod5) return;   // idle tick between reconciles: ONE get total
+    let list; try{ list=await env.KV.list({prefix:'notif:'}); }catch(e){ console.error('KV.list failed:',e); return; }   // quota/transient: do NOT advance meta, delete or mark anything; the next tick retries
+    const _deleted={};   // ids removed this tick (so nextDue recompute ignores them)
     // group DUE notifs by user so quiet hours + the 3/day lock cap + priority can be enforced per user
-    const due={};
+    const due={}, allItems=[];
     for(const {name} of list.keys){
       let notif;try{notif=JSON.parse(await env.KV.get(name)||'null');}catch(_){continue;}
-      if(!notif||new Date(notif.fireAt).getTime()>now)continue;
+      if(!notif)continue;
+      allItems.push({name,notif});
+      if(effMs(notif)>now)continue;
       (due[notif.userId]=due[notif.userId]||[]).push({key:name,notif});
     }
     const hourTZ=ts=>{try{return +new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',hour:'2-digit',hour12:false}).formatToParts(ts).find(p=>p.type==='hour').value;}catch(_){return new Date(ts).getHours();}};
@@ -198,27 +217,74 @@ export default {
       if(/^(evening_before|r_evening_before|r_morning_summary)$/.test(m))return 2;
       if(/^(weekly_summary|morning_after|r_day_summary|r_before_time|fridayTeaser|weeklyReview|backup)$/.test(m))return 3;
       return 4;};
+    // ── delivery-reliability helpers (Batch-5 worker fix) ──────────────────────────────────────────
+    // family = the leading push-id prefix (wk_<stage> kept whole), for per-family counters + the relevance window.
+    const famOf=id=>{const m=String(id).match(/^(wk_[a-zA-Z]+|fup_task|fup_r|tmorning|overdue|mhead|mearly|mrepeat|mend|tat|task|rmorning|rslot|gcal_[a-z]+|gcal|bill[_a-z]*)/);return m?m[1]:(String(id).split('_')[0]||'other');};
+    // relevance window: a "now"/"still-waiting" at-time ask is useless more than 10 min late; everything else keeps value ~30 min.
+    const relWindowMs=fam=>/^(tat|mrepeat|wk_timetogo|wk_repeat)$/.test(fam)?600000:1800000;
+    const isMorningFam=fam=>/^(tmorning|rmorning)$/.test(fam);
+    // next 07:00 Asia/Jerusalem as an ISO string (defer morning drops instead of discarding them)
+    const next7=ts=>{const base=ymdTZ(ts),h=hourTZ(ts);const ymd=(h>=7)?ymdTZ(ts+86400000):base;return new Date(ymd+'T07:00:00+02:00').toISOString();};
     for(const userId in due){
       const sub=JSON.parse(await env.KV.get(`sub:${userId}`)||'null');
       const today=ymdTZ(now), budKey=`budget:${userId}:${today}`, gpKey=`gcalpre:${userId}:${today}`;
       let budget=+(await env.KV.get(budKey)||0), gpre=+(await env.KV.get(gpKey)||0);
+      const statsKey=`stats:${userId}:${today}`;
+      let stats={}; try{stats=JSON.parse(await env.KV.get(statsKey)||'{}')||{};}catch(_){stats={};}
+      const bump=(fam,k)=>{ (stats[fam]=stats[fam]||{}); stats[fam][k]=(stats[fam][k]||0)+1; };
       const items=due[userId].map(x=>{const id=x.key.replace(/^notif:/,'');return {key:x.key,notif:x.notif,id,tier:(/^gcal_/.test(id)?3:tierOf(x.notif)),gcalPre:/^gcal_p_/.test(id)};})
         .sort((a,b)=>a.tier-b.tier||(new Date(a.notif.fireAt)-new Date(b.notif.fireAt)));   // higher tier (lower number) first
-      for(const {key,notif,tier,gcalPre} of items){
+      for(const {key,notif,tier,gcalPre,id} of items){
+        const fam=famOf(id);
         const lock=notif.channelLock!==false, alfred=notif.alfred!==false;
         const quietOk=notif.userSet||notif.moment==='rest_end'||notif.quietBypass;
-        let send=true;
-        if(alfred&&lock){ const hr=hourTZ(now);
-          if((hr>=22||hr<7)&&!quietOk)send=false;                         // quiet hours (journey has quietBypass; missed obeys quiet)
-          else if(tier>=2){ if(gcalPre&&gpre>=2)send=false; else if(budget>=5)send=false; }   // budgeted tiers: gcal "עוד מעט" max 2/day, else 5/day shared
+        const hr=hourTZ(now);
+        // (3) quiet-hours / budget DROP of a non-exempt family: never a silent KV.delete.
+        let drop=null;
+        if(alfred&&lock){
+          if((hr>=22||hr<7)&&!quietOk)drop='quiet';
+          else if(tier>=2){ if(gcalPre&&gpre>=2)drop='budget'; else if(budget>=5)drop='budget'; }
         }
-        if(send&&sub){
-          try{const r=await sendPush(sub,notif,env);if(r.status===410)await env.KV.delete(`sub:${userId}`);}catch(e){console.error('sendPush failed:',e);}
-          if(tier>=2&&alfred&&lock){ budget++; if(gcalPre)gpre++; }      // only budgeted tiers count
+        if(drop){
+          if(drop==='quiet'&&(isMorningFam(fam)||fam==='overdue')){      // morning families + overdue_ defer to the next 07:00
+            notif.fireAt=next7(now); notif.deferred=(notif.deferred||0)+1;
+            const ttl=Math.max(60,Math.ceil((new Date(notif.fireAt)-now)/1000)+3600);
+            try{ await env.KV.put(key,JSON.stringify(notif),{expirationTtl:ttl}); bump(fam,'deferred'); }catch(_){}
+          } else {                                                       // others: record the reason, then fire-once
+            bump(fam,'dropped:'+drop);
+            await env.KV.delete(key); _deleted[key]=1;
+          }
+          continue;
         }
-        await env.KV.delete(key);                                        // fire-once (sent or dropped)
+        if(!sub){ await env.KV.delete(key); _deleted[key]=1; continue; }  // no subscription -> nothing to retry against
+        // (1) SEND; delete ONLY on a confirmed success. (2) transient failure -> keep + retry, bounded by the window.
+        let ok=false, expired=false;
+        try{ const r=await sendPush(sub,notif,env); ok=(r.status>=200&&r.status<300); expired=(r.status===404||r.status===410); if(expired)await env.KV.delete(`sub:${userId}`); }
+        catch(e){ console.error('sendPush failed:',e); }
+        if(ok){
+          bump(fam,'sent');
+          if(tier>=2&&alfred&&lock){ budget++; if(gcalPre)gpre++; }      // budget consumed only on a real send
+          await env.KV.delete(key); _deleted[key]=1;
+        } else if(expired){
+          bump(fam,'failed:expired'); await env.KV.delete(key); _deleted[key]=1;   // 404/410 -> dead subscription, no retry
+        } else {
+          const age=now-new Date(notif.fireAt).getTime(), win=relWindowMs(fam);
+          // (retry) the item is kept but NOT re-written every minute: store the next-attempt time and skip it until then,
+          // so a failing push writes once per backoff, not once per tick. Cap at MAX_RETRY re-puts (then drop + failed).
+          if(age>win||(notif.attempts||0)>=5){ bump(fam,'failed'); await env.KV.delete(key); _deleted[key]=1; }   // past the window OR cap -> drop + record failed
+          else{ notif.attempts=(notif.attempts||0)+1; notif.nextAttempt=now+120000;   // retry in ~2 min (effMs() keeps it out of due-selection until then)
+                try{ await env.KV.put(key,JSON.stringify(notif),{expirationTtl:Math.max(60,Math.ceil((win-age)/1000)+180)}); }catch(_){} }
+        }
       }
+      // KV write volume per user per tick: 2 counter puts (budget+gcalpre) + 1 stats put (batched: bump() mutates memory,
+      // one put here) + one put per DEFERRED item + at most MAX_RETRY(5) puts per still-failing item + the fire-once deletes.
       try{await env.KV.put(budKey,String(budget),{expirationTtl:172800});await env.KV.put(gpKey,String(gpre),{expirationTtl:172800});}catch(_){}
+      try{await env.KV.put(statsKey,JSON.stringify(stats),{expirationTtl:604800});}catch(_){}   // (5) per-family counters, ONE put per user per tick, 7-day TTL
     }
+    // recompute the earliest upcoming effective time across every remaining notif (deleted ones ignored; kept retries carry
+    // their nextAttempt, deferred ones their new fireAt) and store it, so the next idle ticks return after a single get.
+    let nextDue=null;
+    for(const it of allItems){ if(_deleted[it.name])continue; const t=effMs(it.notif); if(nextDue==null||t<nextDue)nextDue=t; }
+    if(!_meta||_meta.nextDue!==nextDue){ try{ await env.KV.put('meta:sched',JSON.stringify({nextDue:nextDue}),{expirationTtl:172800}); }catch(_){} }   // write only when it changes (no put on a quiet %5 reconcile)
   }
 };
