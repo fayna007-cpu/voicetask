@@ -86,7 +86,11 @@
       // idempotent: already delivered. B2: on catch-up, don't re-show an event already 'sent'/'shown'/'opened' unless it is
       // still actionable (a miss / a decision still awaiting the user). Keyed by oid, so this only blocks the SAME occurrence.
       var actionable = (ev.moment === 'rescue' || ev.moment === 'r_miss' || !!ev.decision);
-      if (prev && (prev.state === 'shown' || prev.state === 'opened' || (prev.state === 'sent' && !actionable))) return false;
+      // R52 (E12): a SW push being delivered OUTSIDE (ledger 'shown', inApp falsy) must NOT block the IN-APP surface —
+      // the user gets the banner/sheet at the stage time without tapping the push. Block only if it was already surfaced
+      // IN-APP (prev.inApp, enforces "one in-app surface per stage, never twice") or the user engaged ('opened'); a
+      // non-actionable event merely 'sent' (scheduled, not yet due to re-show on catch-up) still waits.
+      if (prev && (prev.state === 'opened' || prev.inApp || (prev.state === 'sent' && !actionable))) return false;
       var base = { id: oid, eventId: id, schedAt: (ev.schedAt != null ? ev.schedAt : null), type: ev.type, moment: ev.moment, level: ev.level, alfred: ev.alfred, userSet: !!ev.userSet, title: ev.title, body: ev.body, deepLink: ev.deepLink || null, channelLock: (ev.channels || []).indexOf('lock') >= 0 };
       return ledger.put(Object.assign({ state: 'scheduled', scheduledAt: Date.now() }, prev || {}, base, { state: 'scheduled' })).then(function () {
         if (!ev.noCenter) recordCenter(ev);               // every occurrence recorded once in the notification center

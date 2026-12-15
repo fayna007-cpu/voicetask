@@ -1983,12 +1983,12 @@ function _v2RouteAction(action,type,id,stage){
   // A missing/done task -> Home, no side effects. The tap itself never completes/postpones/changes anything.
   // R36: return WHETHER the card actually opened (not an unconditional true) so a cold-boot deep link can retry until the
   // item has loaded; a missing/done item -> nfOpenConfirmCard false -> caller falls back to Home (R12), the retry gives up.
-  if(action==='open'&&type==='task'){ try{ return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('task',id,stage)===true; }catch(_){ return false; } }
+  if(action==='open'&&type==='task'){ try{ if(typeof nfResolveTapStage==='function')stage=nfResolveTapStage('task',id,stage); return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('task',id,stage)===true; }catch(_){ return false; } }   // R48(a): tap lands on the CURRENT stage
   if(action==='open'&&type==='routine'){ try{ return (typeof nfOpenConfirmCard==='function') && nfOpenConfirmCard('routine',id,stage)===true; }catch(_){ return false; } }   // R28: routine tap -> its own confirm card
   // BC-1 (Batch 3): a WORKOUT journey push tap lands on the CONFIRM CARD of that occurrence (stage-aware: lead-up אני מתכונן…;
   // T0/repeat להתחיל עכשיו… whose primary button then opens the START screen; end התאמנתי…). The card is the journey surface;
   // a done/missing occurrence -> nfOpenConfirmCard returns false and we fall through to the ready/start screen.
-  if(action==='open'&&type==='workout'&&id!=='insights'&&id!=='backup'){ try{ if(typeof nfOpenConfirmCard==='function'&&nfOpenConfirmCard('workout',id,stage))return true; }catch(_){} }
+  if(action==='open'&&type==='workout'&&id!=='insights'&&id!=='backup'){ try{ if(typeof nfResolveTapStage==='function')stage=nfResolveTapStage('workout',id,stage); if(typeof nfOpenConfirmCard==='function'&&nfOpenConfirmCard('workout',id,stage))return true; }catch(_){} }   // R48(a): tap lands on the CURRENT stage
   // Workout (Session 1): any OTHER action (start/warm/mute from the card) lands on the READY/START screen (never auto-starts a
   // session). "warm" focuses the warm-up; "mute" silences the rest of today. id = <routineId>__<dateStr>.
   if(type==='workout'){
@@ -2867,7 +2867,9 @@ function buildSmartPushBatch(windowMs){
           });
         }
         // the 30-min "rescue" safety nudge stays an Alfred push (NOT a journey ask stage).
-        queue('wk_rescue_'+rid+'_'+dt,'אימון',nm,new Date(start.getTime()+30*60000),{payload:{type:'workout',id:occ,stage:'rescue'}});
+        // R45: once the session is started/answered (active), this end-type nudge is NOT scheduled — a live workout is never asked to end.
+        if(!(typeof nfJourneyResolved==='function'&&nfJourneyResolved('workout',occ)))
+          queue('wk_rescue_'+rid+'_'+dt,'אימון',nm,new Date(start.getTime()+30*60000),{payload:{type:'workout',id:occ,stage:'rescue'}});
       });
     });
   }catch(e){try{window.__nfErr={where:'inline-journey',msg:e&&e.message,at:Date.now()};}catch(_){}}
@@ -3198,6 +3200,18 @@ function toggleNotifV53(on){ try{localStorage.setItem('vt_notif_v53',on?'1':'0')
 // never fires after an early start. begin() therefore calls this AFTER dispatching START; move/edit/delete/skip
 // reach the same reschedule through saveRoutines(). Gated on the V53 envelope so the kill switch restores old behavior.
 function nfWorkoutCancel(routineId,dateStr,reschedule){
+  try{
+    if(routineId!=null && dateStr){
+      var _occ=String(routineId)+'__'+dateStr;
+      // R46: record the (possibly late) manual session start -> the occurrence is resolved for scheduling (no re-ask)
+      // and its status reads "התחלתי · {hh}". Recorded once; a saved session is still the only real completion (R9).
+      if(typeof nfJourneyRecordAnswer==='function' && !(typeof nfJourneyResolved==='function'&&nfJourneyResolved('workout',_occ)))
+        nfJourneyRecordAnswer('workout',_occ,'session','start');
+      // R45: cancel the ALREADY-UPLOADED end-type pushes NOW (wk_end_/wk_repeat_/wk_rescue_ + the lead-ups) via Notify.cancelPush,
+      // not only skip them at the next build — a live workout is never asked to end.
+      if(typeof nfCancelOccurrence==='function') nfCancelOccurrence('workout',_occ);
+    }
+  }catch(_){}
   try{ if(window.Notify&&Notify.enabled()&&typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs(); }catch(_){}
 }
 window.nfWorkoutCancel=nfWorkoutCancel;
@@ -3438,11 +3452,13 @@ function nfJourneyLines(type,id){
   rec.stages.filter(function(s){return s.kind==='answer';}).forEach(function(s){
     var hh=_nfHHfromMs(s.answeredAt||s.at), dt=s.moveTo?new Date(s.moveTo).toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
     var L={ done:'סימנת בוצע · '+hh, notdone:'סימנת לא בוצע · '+hh, remind:'ביקשת תזכורת חוזרת · '+hh, move:'דחית ל-'+dt+' · '+hh,
+            manual:'סומן ידנית · '+hh,   // R49 §4d: a stage marked in the "עריכת מסע" editor
             ack:'אישרת שאתה מטפל · '+hh, start:'התחלת את האימון · '+hh, wk_notdone:'סימנת שלא תתאמן · '+hh,
             // §4b Batch 3 lines
             confirm_meeting:'אישרת שאתה זוכר · '+hh, confirm_workout:'אישרת שאתה מתכונן · '+hh,
             arrived:'אישרת הגעה · '+hh, notarrived:'סימנת שלא הגעת · '+hh, cancelled:'ביטלת את הפגישה · '+hh,
             confirm_valid:'אישרת שהפגישה בתוקף · '+hh, onway:'דיווחת שאתה בדרך · '+hh };   // §4b v8 (Batch 3.1): עדיין בתוקף / בדרך
+    if(type==='workout'&&s.answer==='start'&&s.stage==='session'){ out.push('התחלתי · '+hh); return; }   // R46 §4d: a (late) manual session start
     var key=s.answer;
     if(type==='workout'&&s.answer==='notdone')key='wk_notdone';
     else if(s.answer==='confirm')key=(type==='workout')?'confirm_workout':'confirm_meeting';   // זוכר (meeting) vs מתכונן (workout)
@@ -3494,6 +3510,12 @@ function nfTrackerModel(type,occId,opts){
   // display-level "closed": the occurrence has a terminal answer. Includes notarrived (a missed meeting is closed for
   // display) — a superset of nfJourneyResolved, which stays byte-identical (R44). This never feeds scheduling.
   var _last=nfJourneyLatestAnswer(type,occId), resolved=!!(_last&&/^(done|notdone|start|arrived|notarrived|cancelled)$/.test(_last.answer)), confirmed=nfJourneyHasConfirm(type,occId);
+  // R47: the FINAL RESULT overrides the stages. Terminal kind is derived from the record AND the entity (opts.*),
+  // so a manual ✓ / nfReconcileCompletions / late start+save that left no stage answer still turns every dot green.
+  // positive COMPLETION = done/arrived only (a workout "start" begins but does NOT complete — completion is the saved session, opts.completed).
+  var _posAns=!!(_last&&/^(done|arrived)$/.test(_last.answer)), _negAns=!!(_last&&/^(notdone|notarrived)$/.test(_last.answer)), _canAns=!!(_last&&_last.answer==='cancelled');
+  var completedOcc=_posAns||!!opts.completed, cancelledOcc=_canAns||!!opts.cancelled, negativeOcc=_negAns||!!opts.negative;
+  resolved=resolved||completedOcc||cancelledOcc||negativeOcc;   // display-closed (never feeds scheduling)
   var staleMs=(typeof NF_CFG!=='undefined'?NF_CFG.pendingStaleHours:48)*3600000;   // R: 48h+ unanswered = "לא נענה", not "waiting now"
   var dots=[];
   // R38: an early "תזכורת" dot ONLY if the record shows a pre-reminder leg was delivered/answered (data-driven, not hard-coded).
@@ -3522,10 +3544,94 @@ function nfTrackerModel(type,occId,opts){
     dots.push({ key:st.key, stage:st.stage, label:(NF_DOT_LABELS[jkey]&&NF_DOT_LABELS[jkey][st.key])||st.key,
       state:state, stale:stale, dueMs:dueMs, hh:hh, q:(NF_DOT_Q[jkey]&&NF_DOT_Q[jkey][st.key])||'' });
   });
+  // ── R47 final-result override + R48 nearest-stage (derived at render) ──────────────────────────
+  if(completedOcc){
+    dots.forEach(function(d){ d.state='done'; d.stale=false; });                           // positive end -> every dot GREEN
+  } else if(cancelledOcc){
+    dots.forEach(function(d){ d.state='cancelled'; d.stale=false; });                        // cancelled -> gray struck
+  } else if(negativeOcc){
+    var _di=-1; dots.forEach(function(d,i){ var a=ansBy[d.stage]; if(a&&/^(notdone|notarrived)$/.test(a.answer))_di=i; });
+    dots.forEach(function(d,i){ var a=ansBy[d.stage];
+      if(i===_di){ d.state='negative'; d.stale=false; }
+      else if(!a){ d.state=(_di>=0&&i<_di)?'skipped':'cancelled'; d.stale=false; } });   // earlier unanswered = גרוע "דולג"; later = struck
+  } else {
+    // R48: at most ONE pulsing awaiting dot — the nearest (latest past-due). Earlier past unanswered go static ("לא נענה").
+    var _aw=dots.filter(function(d){return d.state==='awaiting';});
+    if(_aw.length>1){ var _near=_aw.reduce(function(a,b){return b.dueMs>=a.dueMs?b:a;}); _aw.forEach(function(d){ if(d!==_near)d.stale=true; }); }
+  }
   var lastLines=nfJourneyLines(type,occId), lastAnswerLine=lastLines.length?lastLines[lastLines.length-1]:'';
-  return { jkey:jkey, type:type, dots:dots, resolved:resolved, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
+  return { jkey:jkey, type:type, occId:occId, meeting:meeting, dots:dots, resolved:resolved, completed:completedOcc, cancelled:cancelledOcc, negative:negativeOcc, lastAnswer:(_last&&_last.answer)||null, lastAnswerLine:lastAnswerLine };
 }
 window.nfTrackerModel=nfTrackerModel;
+// R50 (§4d): each dot's plain-Hebrew meaning (keyed by jkey + the §4c dot label; times come from NF_JOURNEY, never typed).
+var NF_DOT_MEAN={
+  meeting:{'חימום':'תזכורת מוקדמת: רק מזכירה שיש פגישה','אישור':'קרוב לפגישה: האם היא עדיין בתוקף?','שעה':'שעת הפגישה: האם היא מתקיימת?','חזרה':'תזכורת חוזרת אם לא ענית','סיום':'אחרי הפגישה: האם הגעת?'},
+  workout:{'ערב לפני':'תזכורת בערב שלפני','בוקר':'תזכורת בבוקר האימון','חימום':'קרוב לאימון: להתכונן?','התכוננות':'תזכורת קצרה, מידע בלבד','התחלה':'שעת האימון: להתחיל?','חזרה':'תזכורת אם לא התחלת','סיום':'אחרי הזמן המתוכנן: בוצע?'},
+  task:{'תזכורת':'לפני השעה: אני מטפל בזה?','שעה':'בשעה: האם בוצע?','מעקב':'תזכורת חוזרת אם לא ענית'}
+};
+function nfDotMeaning(jkey,label){ var m=NF_DOT_MEAN[jkey]||{}; return m[label]||''; }
+window.nfDotMeaning=nfDotMeaning;
+// R49: remove a MANUAL mark for one stage (un-toggling the "בוצע" toggle and saving restores the previous state).
+function nfJourneyUnmarkManual(type,id,stage){ try{ var all=nfJourneyAll(),k=nfJourneyKey(type,id),rec=all[k]; if(!rec||!rec.stages)return;
+  rec.stages=rec.stages.filter(function(s){ return !(s.kind==='answer'&&s.stage===stage&&s.answer==='manual'); }); all[k]=rec; nfJourneySave(all); }catch(_){} }
+window.nfJourneyUnmarkManual=nfJourneyUnmarkManual;
+// R49: the ATOMIC save of the "עריכת מסע" editor. checked = the set of stages toggled ON at save; allDone = "כל המשימה הושלמה".
+// Each newly-checked stage writes a 'manual' answer ("סומן ידנית · hh"); un-checking a manual mark removes it; marking any
+// stage (or allDone) supersedes earlier stages and cancels their pending pushes (R48); allDone runs the ✓ completion (R47),
+// WITHOUT workout session stats/streak (nfComplete uses the silent routine-complete path). Nothing changes before this call.
+function nfJourneyEditorApply(type,id,checked,allDone){
+  try{
+    var rec=nfJourneyGet(type,id), stagesRec=(rec&&rec.stages)||[];
+    var answeredReal={}, markedNow={};
+    stagesRec.forEach(function(s){ if(s.kind==='answer'){ if(s.answer==='manual')markedNow[s.stage]=1; else answeredReal[s.stage]=1; } });
+    var set={}; (checked||[]).forEach(function(st){ set[st]=1; });
+    var changed=false, anyMark=false;
+    // newly checked (and not already answered for real) -> manual mark
+    Object.keys(set).forEach(function(st){ if(!answeredReal[st]&&!markedNow[st]){ nfJourneyRecordAnswer(type,id,st,'manual'); changed=true; anyMark=true; } });
+    // previously-manual stage now unchecked -> remove the manual mark (restore)
+    Object.keys(markedNow).forEach(function(st){ if(!set[st]){ nfJourneyUnmarkManual(type,id,st); changed=true; } });
+    if(anyMark){ try{ nfCancelOccurrence(type,id); }catch(_){} }   // supersede earlier + cancel pending (R48)
+    if(allDone){ try{ nfComplete(type,id); }catch(_){} try{ nfCancelOccurrence(type,id); }catch(_){} changed=true; }   // R47 completion, no workout stats
+    if(changed){ try{ if(typeof render==='function')render(); }catch(_){} }
+    return changed;
+  }catch(e){ console.warn('[nf:editor]',e); return false; }
+}
+window.nfJourneyEditorApply=nfJourneyEditorApply;
+// R49/R50: the "עריכת מסע" editor sheet — one row per stage (label + §4d meaning + planned time + state + a "בוצע" toggle),
+// a "כל המשימה הושלמה" toggle, a colour legend, and שמור / ביטול. Nothing changes until שמור (-> nfJourneyEditorApply).
+function nfOpenJourneyEditor(type,id){
+  try{
+    if(!document||!document.body)return false;
+    var meta=(typeof nfOccMeta==='function')?nfOccMeta(type,id):null; if(!meta||meta.T==null)return false;
+    var mdl=nfTrackerModel(type,id,{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,completed:meta.completed,cancelled:meta.cancelled,negative:meta.negative,nowMs:Date.now()});
+    if(!mdl||!mdl.dots.length)return false;
+    var esc=_nfEscTxt, STT={done:'בוצע',awaiting:'מחכה',upcoming:'בהמשך',negative:'לא בוצע',cancelled:'בוטל',skipped:'דולג'};
+    var rows=mdl.dots.map(function(d){
+      var mean=nfDotMeaning(mdl.jkey,d.label), planned=d.hh||(d.dueMs!=null?_nfHHfromMs(d.dueMs):'');
+      return '<label class="nje-row"><input type="checkbox" class="nje-cb" data-stage="'+esc(d.stage)+'" aria-label="'+esc(d.label+' · '+(mean||''))+'"'+(d.state==='done'?' checked':'')+'>'
+        +'<span class="nje-main"><span class="nje-t">'+esc(d.label)+(planned?' · '+esc(planned):'')+'</span><span class="nje-m">'+esc(mean)+'</span></span>'
+        +'<span class="nje-st nj-dot-'+d.state+'">'+esc(STT[d.state]||'')+'</span></label>';
+    }).join('');
+    var ov=document.createElement('div'); ov.className='nje-ov'; ov.setAttribute('dir','rtl');
+    ov.innerHTML='<div class="nje-sheet" role="dialog" aria-label="עריכת מסע"><div class="nje-top"><button type="button" class="nje-x" aria-label="סגור">✕</button><h2>עריכת מסע</h2></div>'
+      +'<div class="nje-scroll">'+rows
+      +'<label class="nje-row nje-all"><input type="checkbox" class="nje-alldone" aria-label="כל המשימה הושלמה"><span class="nje-main"><span class="nje-t">כל המשימה הושלמה</span></span></label>'
+      +'<div class="nje-legend">ירוק = בוצע · כתום פועם = מחכה לך · אפור = בהמשך או דולג · אדום = לא בוצע · מחוק = בוטל</div></div>'
+      +'<div class="nje-foot"><button type="button" class="nje-cancel">ביטול</button><button type="button" class="nje-save">שמור</button></div></div>';
+    document.body.appendChild(ov);
+    var close=function(){ try{ ov.remove(); }catch(_){} };
+    ov.querySelector('.nje-x').onclick=close; ov.querySelector('.nje-cancel').onclick=close;
+    ov.addEventListener('click',function(e){ if(e.target===ov)close(); });
+    ov.querySelector('.nje-save').onclick=function(){
+      var checked=[].slice.call(ov.querySelectorAll('.nje-cb')).filter(function(c){return c.checked;}).map(function(c){return c.getAttribute('data-stage');});
+      var allDone=!!(ov.querySelector('.nje-alldone')||{}).checked;
+      try{ nfJourneyEditorApply(type,id,checked,allDone); }catch(_){}
+      close();
+    };
+    return true;
+  }catch(e){ console.warn('[nf:editor-open]',e); return false; }
+}
+window.nfOpenJourneyEditor=nfOpenJourneyEditor;
 // §4c STATUS LINE (R39): one plain-Hebrew sentence + the last answer line. Never the bare "ממתין לאישור".
 function nfTrackerStatus(model,opts){
   if(!model)return {main:'',last:''};
@@ -3554,6 +3660,24 @@ function nfTrackerStatus(model,opts){
   return {main:'',last:''};
 }
 window.nfTrackerStatus=nfTrackerStatus;
+// R53 (§4d): THE one always-current status line. Prefix "סטטוס:". Shared by the home card, the center row and the
+// history view, derived at render from the model (record + entity + clock), never from the ledger. Replaces the bare chip.
+function nfStatusLine(model,opts){
+  if(!model)return '';
+  opts=opts||{}; var last=model.lastAnswerLine||'';
+  if(model.cancelled)return 'סטטוס: בוטל';
+  if(model.completed)return 'סטטוס: הושלם · '+last;
+  if(model.negative)return 'סטטוס: '+last;                                   // the negative journey line already says "סימנת שלא..."
+  var dots=model.dots||[];
+  // nearest awaiting (latest past-due) = the only current ask (R48)
+  var aw=null; dots.forEach(function(d){ if(d.state==='awaiting'&&(aw==null||d.dueMs>=aw.dueMs))aw=d; });
+  if(aw){ return aw.stale ? ('סטטוס: לא נענה · לא ענית על: '+aw.q) : ('סטטוס: מחכה לתשובה שלך: '+aw.q); }
+  var up=null; dots.forEach(function(d){ if(d.state==='upcoming'&&(up==null||d.dueMs<up.dueMs))up=d; });
+  if(up){ var nxt='הבא: '+up.hh+' '+up.label; return last?('סטטוס: '+last+' · '+nxt):('סטטוס: טרם התחיל · '+nxt); }
+  if(last)return 'סטטוס: '+last;
+  return 'סטטוס: טרם התחיל';
+}
+window.nfStatusLine=nfStatusLine;
 // map a negative stage to its button label (§4c "סימנת: {button label}").
 function nfBtnLabel(jkey,stage,kind){
   if(jkey==='workout')return 'לא אתאמן';
@@ -3564,14 +3688,17 @@ function nfDotStateForAnswer_isAnsweredCancel(model,d){ return d.stage!=null; } 
 // HTML for the dot row + status line (R38/R39/R40). Shared by the home card and the center mini-tracker.
 function nfTrackerHtml(model,opts){
   if(!model||!model.dots||!model.dots.length)return '';
-  opts=opts||{}; var mini=!!opts.mini, st=nfTrackerStatus(model,opts);
-  var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'' };
+  opts=opts||{}; var mini=!!opts.mini, statusTxt=nfStatusLine(model,opts);   // R53: the one shared "סטטוס:" line (card = center = history)
+  var ICON={ done:'✓', awaiting:'', upcoming:'', negative:'✕', cancelled:'', skipped:'' };
+  // R49/R50: each dot is a button that opens the "עריכת מסע" editor; its aria-label carries the §4d meaning (VoiceOver).
+  var _ed=(model.occId!=null)?(' onclick="try{nfOpenJourneyEditor(\''+model.type+'\',\''+_nfAttr(String(model.occId))+'\')}catch(_){}"'):'';
   var dotsHtml=model.dots.map(function(d){
     var cls='nj-dot nj-dot-'+d.state+(d.stale?' nj-dot-stale':''), lbl=d.label+(d.state==='upcoming'&&d.hh?(' '+d.hh):'');
-    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל'}[d.state]||''));
-    return '<div class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</div>';
+    var mean=(typeof nfDotMeaning==='function')?nfDotMeaning(model.jkey,d.label):'';
+    var aria=d.label+' · '+(d.stale?'לא נענה':({done:'בוצע',awaiting:'מחכה לתשובה',upcoming:'בהמשך',negative:'שלילי',cancelled:'בוטל',skipped:'דולג'}[d.state]||''))+(mean?(' · '+mean):'')+' · פתח עריכת מסע';
+    return '<'+(_ed?'button':'div')+' type="button" class="'+cls+'" role="listitem" aria-label="'+_nfAttr(aria)+'"'+_ed+'><span class="nj-dot-mark" aria-hidden="true">'+ICON[d.state]+'</span>'+(mini?'':'<span class="nj-dot-lbl">'+_nfEscTxt(d.label)+'</span>')+'</'+(_ed?'button':'div')+'>';
   }).join('<span class="nj-dot-sep" aria-hidden="true"></span>');
-  var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(st.main)+(st.last?('<div class="nj-status-last">'+_nfEscTxt(st.last)+'</div>'):'')+'</div>');
+  var statusHtml = mini?'' : ('<div class="nj-status" role="status">'+_nfEscTxt(statusTxt)+'</div>');
   return '<div class="nj-tracker'+(mini?' nj-tracker-mini':'')+'" dir="rtl" aria-label="מסע ההתראה"><div class="nj-dots" role="list">'+dotsHtml+'</div>'+statusHtml+'</div>';
 }
 window.nfTrackerHtml=nfTrackerHtml;
@@ -3582,7 +3709,8 @@ function nfTaskTrackerHtml(task,opts){
   try{
     if(!task||!task.datetime)return '';
     var T=+new Date(task.datetime); if(!isFinite(T))return '';
-    var m=nfTrackerModel('task',task.id,{T:T,durationMin:(task.durationMin!=null?task.durationMin:(task.meeting?NF_CFG.meetingDefaultDurationMin:undefined)),meeting:!!task.meeting,nowMs:(opts&&opts.nowMs)});
+    var m=nfTrackerModel('task',task.id,{T:T,durationMin:(task.durationMin!=null?task.durationMin:(task.meeting?NF_CFG.meetingDefaultDurationMin:undefined)),meeting:!!task.meeting,nowMs:(opts&&opts.nowMs),
+      completed:!!task.completed, cancelled:(task.meetingStatus==='cancelled'), negative:!!task.notDone});   // R47: entity result overrides dots
     return nfTrackerHtml(m,opts);
   }catch(_){ return ''; }
 }
@@ -3598,7 +3726,8 @@ function nfWorkoutTrackerHtml(r,inst,opts){
     var wkClock={morning:(_wk.morning||'09:00'),evening:(_wk.evening||'20:00')};
     var cands=[String(r.id)+'__'+(inst.dt||''),String(r.id)+'__'+(inst.datetime||''),String(r.id)+'__'+(inst.dateStr||'')];
     var occId=cands.find(function(c){ return c.slice(-2)!=='__'&&nfJourneyGet('workout',c); })||(String(r.id)+'__'+(inst.dt||inst.datetime||inst.dateStr||''));
-    var m=nfTrackerModel('workout',occId,{T:T,durationMin:dur,wkClock:wkClock,offMin:offMin,meeting:false,nowMs:(opts&&opts.nowMs)});
+    var m=nfTrackerModel('workout',occId,{T:T,durationMin:dur,wkClock:wkClock,offMin:offMin,meeting:false,nowMs:(opts&&opts.nowMs),
+      completed:!!inst.completed});   // R47: a completed workout occurrence -> all dots green
     return nfTrackerHtml(m,opts);
   }catch(_){ return ''; }
 }
@@ -3614,12 +3743,28 @@ function nfTrackerTimeline(type,occId,opts){
     else if(s.kind==='opened'&&openedBy[s.stage]==null)openedBy[s.stage]=s;
     else if(s.kind==='answer')ansBy[s.stage]=s;
   });
-  return m.dots.map(function(d){
+  var nowT=(opts&&opts.nowMs!=null)?opts.nowMs:Date.now();
+  return m.dots.map(function(d,di){
     var shown=shownBy[d.stage], opened=openedBy[d.stage], a=ansBy[d.stage];
     var delivery = shown?((shown.surface==='banner'||shown.surface==='sheet'||shown.surface==='inapp')?'הוצגה':'נשלחה'):'';
     var openPart = opened?'נפתחה':(shown?'לא נפתחה':'');
-    var deliv = delivery?(delivery+(openPart?(' · '+openPart):'')):(openPart||'');
-    var ans = a?nfTrackerAnswerLabel(m.jkey,a.answer):(d.state==='upcoming'?'':'ממתין');
+    // R52 (never-sent detection): a stage due more than 3 min ago with NO delivery receipt and no answer -> "לא התקבלה"
+    // (distinct from "נשלחה · לא נפתחה", which means the push WAS received but not opened).
+    var notReceived = (!shown && !a && d.dueMs!=null && (nowT-d.dueMs)>=180000 && d.state!=='upcoming' && !m.completed && !m.cancelled);
+    var deliv = notReceived ? 'לא התקבלה' : (delivery?(delivery+(openPart?(' · '+openPart):'')):(openPart||''));
+    // R47/R48(b): an unanswered stage reads its FINAL outcome, never a bare "ממתין", once the occurrence is resolved
+    // or a LATER stage was answered.
+    var ans;
+    if(a){ ans=nfTrackerAnswerLabel(m.jkey,a.answer); }
+    else if(m.completed){ ans='דולג · הושלם'; }                                   // R47 positive completion
+    else if(m.cancelled){ ans='בוטל'; }
+    else if(d.state==='skipped'){ ans='דולג'; }                                   // R47 negative: earlier skipped
+    else if(d.state==='negative'){ ans=nfTrackerAnswerLabel(m.jkey,m.lastAnswer); }
+    else {
+      var _later=null; for(var k=di+1;k<m.dots.length;k++){ if(ansBy[m.dots[k].stage]){ _later=m.dots[k]; break; } }
+      if(_later){ ans='הוחלף · ענית בשלב '+_later.label; }                        // R48(b) superseded by a later answer
+      else { ans=(d.state==='upcoming'?'':'ממתין'); }
+    }
     var hh = d.hh || (d.dueMs!=null?_nfHHfromMs(d.dueMs):'');
     return { stage:d.stage, label:d.label, line: hh+' · '+d.label+(deliv?(' · '+deliv):'')+' · '+(ans||'ממתין') };
   });
@@ -3667,7 +3812,8 @@ function nfOccMeta(type,occId,meetingHint){
   try{
     if(type==='task'){
       var t=(tasks||[]).find(function(x){return String(x.id)===String(occId);}); if(!t||!t.datetime)return null;
-      return { T:+new Date(t.datetime), durationMin:(t.durationMin!=null?t.durationMin:(t.meeting?NF_CFG.meetingDefaultDurationMin:undefined)), wkClock:null, meeting:!!t.meeting };
+      return { T:+new Date(t.datetime), durationMin:(t.durationMin!=null?t.durationMin:(t.meeting?NF_CFG.meetingDefaultDurationMin:undefined)), wkClock:null, meeting:!!t.meeting,
+        completed:!!t.completed, cancelled:(t.meetingStatus==='cancelled'), negative:!!t.notDone };   // R47 entity result
     }
     var p=String(occId).split('__'), rid=p[0], dt=p.slice(1).join('__');
     var r=(routines||[]).find(function(x){return String(x.id)===String(rid);}); if(!r)return null;
@@ -3680,10 +3826,12 @@ function nfOccMeta(type,occId,meetingHint){
 window.nfOccMeta=nfOccMeta;
 // R41 one-call builder for the center: given a parsed occurrence, return {chip, tracker, timeline, title, range, type, meeting}.
 function nfCenterOcc(type,occId,meeting,nowMs){
-  var meta=nfOccMeta(type,occId,meeting); var opts=meta?{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,nowMs:nowMs}:{T:null,meeting:meeting,nowMs:nowMs};
+  var meta=nfOccMeta(type,occId,meeting); var opts=meta?{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,nowMs:nowMs,
+    completed:meta.completed, cancelled:meta.cancelled, negative:meta.negative}:{T:null,meeting:meeting,nowMs:nowMs};   // R47 entity result into the center model
   var mdl=meta?nfTrackerModel(type,occId,opts):null;
   var range=''; if(meta&&meta.T){ var s=new Date(meta.T), e=new Date(meta.T+((meta.durationMin!=null?meta.durationMin:NF_CFG.meetingDefaultDurationMin)*60000)); var f=function(d){return _nfHHfromMs(+d);}; range=f(s)+'–'+f(e); }
   return { chip:(meta?nfCenterOccChip(type,occId,opts):(nfJourneyLatestAnswer(type,occId)?nfCenterOccChip(type,occId,{T:Date.now()}):'ממתין לתשובה')),
+           status:(mdl?nfStatusLine(mdl,{nowMs:nowMs}):''),   // R53 §4d status line (replaces the center chip)
            tracker:(mdl?nfTrackerHtml(mdl,{mini:true,nowMs:nowMs}):''),
            timeline:(meta?nfTrackerTimeline(type,occId,opts):[]),
            range:range, meeting:(meta?meta.meeting:meeting) };
@@ -3746,6 +3894,24 @@ function nfJourneyAnswer(type,id,answer,opts){
 }
 window.nfJourneyAnswer=nfJourneyAnswer;
 // R12: open the confirm card (sheet) for an occurrence from a deep link. Missing/done -> false (caller falls back to Home).
+// R48(a): the CURRENT stage of an occurrence = the latest stage whose time has passed and is unanswered (nearest
+// awaiting), else the next upcoming. Derived from the live tracker model. Used so a tap on ANY old push lands here.
+function nfCurrentStage(type,id){
+  try{
+    var meta=(typeof nfOccMeta==='function')?nfOccMeta(type,id):null; if(!meta||meta.T==null)return null;
+    var mdl=nfTrackerModel(type,id,{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,completed:meta.completed,cancelled:meta.cancelled,negative:meta.negative,nowMs:Date.now()});
+    if(!mdl||!mdl.dots.length)return null;
+    var aw=null; mdl.dots.forEach(function(d){ if(d.state==='awaiting'&&(aw==null||d.dueMs>=aw.dueMs))aw=d; });
+    if(aw)return aw.stage;
+    var up=null; mdl.dots.forEach(function(d){ if(d.state==='upcoming'&&(up==null||d.dueMs<up.dueMs))up=d; });
+    return up?up.stage:null;
+  }catch(_){ return null; }
+}
+window.nfCurrentStage=nfCurrentStage;
+// R48(a): resolve a tapped stage to the occurrence's CURRENT stage (the stage a tap on ANY old push should open).
+// Applied at the push-tap / deep-link call sites so nfOpenConfirmCard itself stays a pure stage->card renderer.
+function nfResolveTapStage(type,id,stage){ try{ if(type==='routine')return stage; var c=nfCurrentStage(type,id); return c||stage; }catch(_){ return stage; } }
+window.nfResolveTapStage=nfResolveTapStage;
 function nfOpenConfirmCard(type,id,stage){
   try{
     if(!(window.Notify&&Notify.sheet&&window.nfJourneyAnswer))return false;
@@ -4042,7 +4208,10 @@ async function nfOpenStatus(){try{
     +'<div class="nfs-card"><div class="nfs-k">העלאה אחרונה</div><div class="nfs-v '+(st?(st.ok?'nfs-ok':'nfs-bad'):'')+'">'+(st?((st.ok?'✓ הצליחה ':'✕ נכשלה ')+_nfHHMM(st.at)+' · '+(st.count||0)+' פריטים'):'טרם בוצעה העלאה')+'</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">מתוכנן באפליקציה (לא אומת בשרת)</div>'+(next.length?next.map(n=>'<div class="nfs-row"><span>'+esc((window.Notify?Notify.strip(n.title||''):(n.title||'')).slice(0,32))+'</span><span>'+_nfHHMM(+new Date(n.fireAt))+'</span></div>').join(''):'<div class="nfs-v">אין התראות מתוזמנות</div>')+'</div>'
     +'<div class="nfs-card"><button type="button" class="nfs-btn" id="nfsTestBtn">שלח בדיקה עוד דקה</button><div class="nfs-result" id="nfsResult" aria-live="polite"></div></div>'
+    +'<div class="nfs-card"><div class="nfs-k">מסירת התראות בשרת (7 ימים)</div><div id="nfsDelivery">טוען…</div></div>'
     +'<div class="nfs-card"><div class="nfs-k">יומן העלאות (7 ימים אחרונים)</div><div id="nfsJournal"></div></div>';
+  // R52: the worker's per-family delivery counters (scheduled/sent/failed/dropped/deferred) from the existing /debug path.
+  try{ nfRenderDelivery(body.querySelector('#nfsDelivery')); }catch(_){}
   const btn=body.querySelector('#nfsTestBtn'),res=body.querySelector('#nfsResult');
   if(btn)btn.onclick=()=>{btn.disabled=true;nfSelfTest(res).finally(()=>{try{btn.disabled=false;}catch(_){}});};
   // C6 journal: trigger, item count, timed task/workout ids+times, result, cleanup kept-set
@@ -4050,6 +4219,23 @@ async function nfOpenStatus(){try{
     jEl.innerHTML=J.length?J.slice(0,20).map(e=>{const tm=_nfHHMM(e.at);const timed=(e.timed||[]).map(x=>esc(x.id)+'@'+_nfHHMM(+new Date(x.t))).join(', ');const extra=e.result==='skipped'?('דולג '+JSON.stringify(e.reason||{})):e.trigger==='cleanup-sweep'?('ניקוי · שמר '+(e.keptCount||0)):((e.count||0)+' פריטים'+(timed?' · '+timed:''));return '<div class="nfs-row"><span>'+esc(e.trigger||'')+(e.result?' ['+esc(e.result)+']':'')+'</span><span>'+tm+'</span></div>'+(extra?'<div style="font-size:11px;color:rgba(235,235,245,.5);margin:-2px 0 4px">'+esc(extra)+'</div>':'');}).join(''):'<div class="nfs-v">אין רשומות עדיין</div>';
   }catch(_){}
 }catch(e){try{toast('מצב התראות: '+(e&&e.message));}catch(_){}}}
+// R52: fetch + render the 7-day per-family delivery counters from the worker's existing GET /debug status path.
+async function nfRenderDelivery(el){ if(!el)return;
+  try{
+    const userId=(typeof getPushUserId==='function')?getPushUserId():((window.gAuth&&gAuth.email)||'anon');
+    const r=await pushFetch('/debug?userId='+encodeURIComponent(userId),{method:'GET'});
+    const d=r&&r.ok?await r.json():null; const ds=(d&&d.deliveryStats)||null;
+    if(!ds||!Object.keys(ds).length){ el.innerHTML='<div class="nfs-v">אין נתוני מסירה עדיין</div>'; return; }
+    // aggregate across the days into one per-family total
+    const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const agg={}; Object.keys(ds).forEach(day=>{ const fams=ds[day]||{}; Object.keys(fams).forEach(f=>{ agg[f]=agg[f]||{}; const o=fams[f]||{}; Object.keys(o).forEach(k=>{ agg[f][k]=(agg[f][k]||0)+o[k]; }); }); });
+    const FAM={tat:'משימה · בשעה',fup_task:'משימה · מעקב',tmorning:'משימה · בוקר',overdue:'משימה · באיחור',mhead:'פגישה · תזכורת',mearly:'פגישה · אישור',mrepeat:'פגישה · חזרה',mend:'פגישה · סיום',wk_timetogo:'אימון · התחלה',wk_repeat:'אימון · חזרה',wk_rescue:'אימון · תזכורת',wk_end:'אימון · סיום',wk_warmup:'אימון · חימום',wk_unlock:'אימון · הכנה',wk_eveningBefore:'אימון · ערב',wk_morning:'אימון · בוקר',rmorning:'שגרה · בוקר',rslot:'שגרה · בשעה',fup_r:'שגרה · מעקב'};
+    el.innerHTML=Object.keys(agg).sort().map(f=>{ const o=agg[f], sent=o.sent||0, fail=(o.failed||0)+(o['failed:expired']||0), dq=o['dropped:quiet']||0, db=o['dropped:budget']||0, def=o.deferred||0;
+      const bad=fail||dq||db; const tag=bad?'nfs-bad':'nfs-ok';
+      const parts=['נשלחו '+sent]; if(fail)parts.push('נכשלו '+fail); if(def)parts.push('נדחו ל-07:00 '+def); if(dq)parts.push('הושתקו(שקט) '+dq); if(db)parts.push('הושתקו(תקרה) '+db);
+      return '<div class="nfs-row"><span>'+esc(FAM[f]||f)+'</span><span class="'+tag+'">'+esc(parts.join(' · '))+'</span></div>'; }).join('');
+  }catch(_){ el.innerHTML='<div class="nfs-v">לא ניתן לטעון נתוני מסירה</div>'; }
+}
 // real-path self-test: a +60s push through build->upload->worker->SW. Marked test (tag vt_demo_*): never persists, never counts.
 async function nfSelfTest(resultEl){
   if(!('Notification'in window)||Notification.permission!=='granted'){if(resultEl)resultEl.textContent='אין הרשאת התראות';return;}
