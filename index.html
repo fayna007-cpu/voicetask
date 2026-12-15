@@ -2867,7 +2867,9 @@ function buildSmartPushBatch(windowMs){
           });
         }
         // the 30-min "rescue" safety nudge stays an Alfred push (NOT a journey ask stage).
-        queue('wk_rescue_'+rid+'_'+dt,'אימון',nm,new Date(start.getTime()+30*60000),{payload:{type:'workout',id:occ,stage:'rescue'}});
+        // R45: once the session is started/answered (active), this end-type nudge is NOT scheduled — a live workout is never asked to end.
+        if(!(typeof nfJourneyResolved==='function'&&nfJourneyResolved('workout',occ)))
+          queue('wk_rescue_'+rid+'_'+dt,'אימון',nm,new Date(start.getTime()+30*60000),{payload:{type:'workout',id:occ,stage:'rescue'}});
       });
     });
   }catch(e){try{window.__nfErr={where:'inline-journey',msg:e&&e.message,at:Date.now()};}catch(_){}}
