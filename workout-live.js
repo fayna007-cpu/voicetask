@@ -120,13 +120,12 @@
   // V53 S6: the rest-end gentle sound toggle (default on)
   function restSoundOn() { try { return localStorage.getItem('vt_rest_sound') !== '0'; } catch (_) { return true; } }
   function restSoundSet(on) { try { localStorage.setItem('vt_rest_sound', on ? '1' : '0'); } catch (_) { } }
-  // V53 moment 8 (long pause): 6 minutes idle during an active set -> decision sheet (המשך / סיים אימון)
+  // R45 (Batch 5): a LIVE workout never asks to end. The former 6-minute idle "המשך / סיים אימון" decision sheet is
+  // removed — no idle detection may offer to end/finish while a session is active. The session ends only by the user's
+  // explicit action (the end button). The timer is neutralised; longPause is a no-op kept for call-site safety.
   var idleT = 0;
-  function resetIdle() { clearTimeout(idleT); if (ui.mode === 'live') idleT = setTimeout(longPause, 360000); }
-  function longPause() {
-    if (ui.mode !== 'live' || (state && state.rest && state.rest.endsAt > Date.now())) return;   // only when active, not resting
-    try { if (window.Notify && (!window.nfMomentEnabled || nfMomentEnabled('long_pause'))) Notify.fire('long_pause', { type: 'workout', entity: { id: (ui.ctx && ui.ctx.routineId) || 'w', label: state && state.dayName }, voice: 'coach', level: 2, decision: true, title: 'המאמן · הפסקה ארוכה', body: (state && state.dayName ? state.dayName + '. ' : '') + 'עברו 6 דקות — להמשיך או לסיים?', actions: [{ label: 'המשך', primary: true }, { label: 'סיים אימון', action: function () { try { finishOpen(); } catch (_) { } } }] }); } catch (_) { }
-  }
+  function resetIdle() { clearTimeout(idleT); }
+  function longPause() { return; }
   var tomorrow = function () { return W.addDaysYmd(W.ymdIn(new Date()), 1); };
   function lastOf(label) { return W.lastTimeBefore(sessions(), label, tomorrow()); }
   var exDone = function (ex) { return ex.skipped || ex.sets.length >= ((ex.scheme && ex.scheme.sets) || 3); };
