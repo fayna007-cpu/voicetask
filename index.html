@@ -3600,6 +3600,54 @@ function nfJourneyEditorApply(type,id,checked,allDone){
   }catch(e){ console.warn('[nf:editor]',e); return false; }
 }
 window.nfJourneyEditorApply=nfJourneyEditorApply;
+// F1: overwrite the whole journey record (undo support).
+function nfJourneySetRecord(type,id,rec){ try{ var all=nfJourneyAll(),k=nfJourneyKey(type,id); if(rec)all[k]=rec; else delete all[k]; nfJourneySave(all); }catch(_){} }
+// F1: snapshot the occurrence's full state (journey record + task terminal flags) so a save can be undone exactly.
+function nfEditorSnapshot(type,id){
+  var rec=nfJourneyGet(type,id), t=(type==='task')?(tasks||[]).find(function(x){return String(x.id)===String(id);}):null;
+  return { rec: rec?JSON.parse(JSON.stringify(rec)):null, completed:!!(t&&t.completed), meetingStatus:(t&&t.meetingStatus)||null, notDone:!!(t&&t.notDone) };
+}
+window.nfEditorSnapshot=nfEditorSnapshot;
+// F1: restore a snapshot EXACTLY (undo). No popup; re-schedule future stages; re-render every surface.
+function nfEditorRestore(type,id,snap){
+  try{ if(!snap)return;
+    nfJourneySetRecord(type,id,snap.rec);
+    var t=(type==='task')?(tasks||[]).find(function(x){return String(x.id)===String(id);}):null;
+    if(t){ t.completed=!!snap.completed; if(snap.meetingStatus)t.meetingStatus=snap.meetingStatus; else if(t.meetingStatus==='cancelled')t.meetingStatus=null; t.notDone=!!snap.notDone; if(typeof save==='function')save(); }
+    try{ if(typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs('editor-undo'); }catch(_){}
+    if(typeof render==='function')render();
+  }catch(e){ console.warn('[nf:editor-undo]',e); }
+}
+window.nfEditorRestore=nfEditorRestore;
+// F1: the orchestrated save — applies the marks, REOPENS a resolved occurrence when a stage is left unmarked (clear the
+// terminal flag, keep manual marks, re-schedule future stages, no popup/re-send), and classifies the outcome for the toast.
+// Returns {status:'reopened'|'updated'|'completed', remaining, snapshot}. DATA ONLY (no DOM) so it is fully testable.
+function nfJourneyEditorSave(type,id,checked,allDone){
+  var snap=nfEditorSnapshot(type,id);
+  var _rec0=(snap.rec&&snap.rec.stages)||[];
+  var wasResolved=snap.completed||snap.meetingStatus==='cancelled'||snap.notDone||_rec0.some(function(s){return s.kind==='answer'&&/^(done|arrived|start|notdone|notarrived|cancelled)$/.test(s.answer);});
+  // the full stage set for this occurrence (independent of any terminal flag) + what the user left checked.
+  var meta=(typeof nfOccMeta==='function')?nfOccMeta(type,id):null;
+  var mdl0=meta?nfTrackerModel(type,id,{T:meta.T,durationMin:meta.durationMin,wkClock:meta.wkClock,offMin:meta.offMin,meeting:meta.meeting,completed:false,cancelled:false,negative:false,nowMs:Date.now()}):null;
+  var allStages=mdl0?mdl0.dots.map(function(d){return d.stage;}):[], total=allStages.length;
+  var checkedSet={}; (checked||[]).forEach(function(s){ checkedSet[s]=1; });
+  var allChecked=total>0&&allStages.every(function(s){return checkedSet[s];});
+  var remaining=allStages.filter(function(s){return !checkedSet[s];}).length;
+  nfJourneyEditorApply(type,id,checked,allDone);
+  var t=(type==='task')?(tasks||[]).find(function(x){return String(x.id)===String(id);}):null;
+  var status;
+  if(allDone||allChecked){                                                   // every stage marked -> the whole occurrence is done
+    if(!allDone){ try{ nfComplete(type,id); }catch(_){} }
+    status='completed'; remaining=0;
+  } else if(wasResolved){                                                     // a stage left unmarked on a resolved occurrence -> REOPEN
+    if(t){ t.completed=false; if(t.meetingStatus==='cancelled')t.meetingStatus=null; t.notDone=false; if(typeof save==='function')save(); }   // clear the terminal flags, keep the manual marks
+    try{ if(typeof scheduleSmartPushNotifs==='function')scheduleSmartPushNotifs('editor-reopen'); }catch(_){}   // re-schedule FUTURE stages only (the batch/worker never re-send a past leg); no popup/sheet
+    status='reopened';
+  } else { status='updated'; }
+  try{ if(typeof render==='function')render(); }catch(_){}
+  return { status:status, remaining:remaining, snapshot:snap };
+}
+window.nfJourneyEditorSave=nfJourneyEditorSave;
 // R49/R50: the "עריכת מסע" editor sheet — one row per stage (label + §4d meaning + planned time + state + a "בוצע" toggle),
 // a "כל המשימה הושלמה" toggle, a colour legend, and שמור / ביטול. Nothing changes until שמור (-> nfJourneyEditorApply).
 function nfOpenJourneyEditor(type,id){
@@ -3628,18 +3676,24 @@ function nfOpenJourneyEditor(type,id){
     ov.querySelector('.nje-save').onclick=function(){
       var checked=[].slice.call(ov.querySelectorAll('.nje-cb')).filter(function(c){return c.checked;}).map(function(c){return c.getAttribute('data-stage');});
       var allDone=!!(ov.querySelector('.nje-alldone')||{}).checked;
-      try{ nfJourneyEditorApply(type,id,checked,allDone); }catch(_){}
+      var res=null; try{ res=nfJourneyEditorSave(type,id,checked,allDone); }catch(_){}
       close();
-      // F1: after שמור, return to the tasks list and surface the card — "הושלמו" if the occurrence is now resolved, else
-      // "פעילות" (filter reset + scroll to the card). nfJourneyEditorApply already re-rendered; this is the navigation.
       try{
         if(window.WkInbox&&WkInbox.close)WkInbox.close();                      // if the editor was opened from the bell center, close it
-        var _t=(type==='task')?(tasks||[]).find(function(x){return String(x.id)===String(id);}):null;
-        var _resolved=!!(_t&&(_t.completed||_t.meetingStatus==='cancelled'));
-        if(typeof setTaskView==='function')setTaskView(_resolved?'done':'active');
-        if(!_resolved&&typeof setFilter==='function'){ var _all=document.querySelector('.filters .f-btn'); if(_all)setFilter('all',_all); }
-        // setFilter/setTaskView re-rendered #list synchronously, so the card already exists — scroll to it now (no timer).
-        try{ var _c=document.querySelector('[data-tid="'+id+'"]'); if(_c&&_c.scrollIntoView)_c.scrollIntoView({block:'center',behavior:'smooth'}); }catch(_){}
+        var completed=res&&res.status==='completed', n=(res&&res.remaining)||0;
+        // (1) always switch to a tasks view: "הושלמו" when completed, else "פעילות" (filter reset)
+        if(typeof setTaskView==='function')setTaskView(completed?'done':'active');
+        if(!completed&&typeof setFilter==='function'){ var _all=document.querySelector('.filters .f-btn'); if(_all)setFilter('all',_all); }
+        // scroll + highlight the card for ~1.5 s (the list already re-rendered synchronously)
+        try{ var _c=document.querySelector('[data-tid="'+id+'"]'); if(_c){ if(_c.scrollIntoView)_c.scrollIntoView({block:'center',behavior:'smooth'}); _c.classList.add('nje-just-saved'); _c.addEventListener('animationend',function _h(){ try{_c.classList.remove('nje-just-saved');_c.removeEventListener('animationend',_h);}catch(_){} },{once:true}); } }catch(_){}
+        // (3) toast + undo (6 s). The toast is pointer-events:none, so the "בטל" button opts back in with pointer-events:auto.
+        if(res){
+          var snap=res.snapshot;
+          window.__nfEditorUndo=function(){ try{ nfEditorRestore(type,id,snap); if(typeof setTaskView==='function')setTaskView(snap.completed||snap.meetingStatus==='cancelled'||snap.notDone?'done':'active'); toast('בוטל'); }catch(_){} window.__nfEditorUndo=null; };
+          var msg=completed?'המשימה הושלמה · עברה להושלמו':(res.status==='reopened'?('המשימה חזרה לפעילות · נשארו '+n+' שלבים'):('המסע עודכן · נשארו '+n+' שלבים'));
+          var undoBtn=completed?'':' <button class="toast-undo" style="pointer-events:auto" onclick="try{__nfEditorUndo&&__nfEditorUndo()}catch(_){}">בטל</button>';
+          try{ toast(msg+undoBtn,6000); }catch(_){}
+        }
       }catch(_){}
     };
     return true;

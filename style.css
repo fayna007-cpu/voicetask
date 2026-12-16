@@ -3154,3 +3154,7 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .wk-set-flash{animation:wk-set-flash .6s ease-out}
 @keyframes wk-set-flash{0%{background:oklch(0.82 0.15 85 / .35)}100%{background:transparent}}
 @media (prefers-reduced-motion:reduce){.wk-confetti{display:none}}
+/* F1 (v82): highlight the card for ~1.5 s after an "עריכת מסע" save; the "בטל" chip inside the (pointer-events:none) toast. Appended (visual-freeze). */
+.nje-just-saved{animation:nje-just-saved 1.5s ease-out}
+@keyframes nje-just-saved{0%{box-shadow:0 0 0 3px oklch(0.78 0.16 72 / .7);background:oklch(0.78 0.16 72 / .14)}100%{box-shadow:0 0 0 0 transparent;background:transparent}}
+.toast-undo{margin-inline-start:12px;padding:4px 14px;border-radius:14px;border:1px solid oklch(0.78 0.16 72 / .6);background:transparent;color:var(--accent);font-size:13px;font-weight:800;font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
