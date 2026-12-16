@@ -650,61 +650,20 @@
     var m = W.coachMoment(state, { set: done, target: tg && tg.aim != null ? { w: tg.w, r: tg.aim } : null, pr: pr, judge: CO && CO.judge, seen: ui.coachSeen });
     if (m) coachSay(m); else { ui.coachLine = null; coachFallback(); }     // no target -> no judgement, the slot shows the next target
     if (pr) { var pi = W.prInfo(done, ex, sessions()); if (pi) showPR(pi, ex.label); }   // the gold PR MOMENT
-    // R54 (+approved deviation): a PR bursts in showPR. A set that meets/beats its target -> normal burst. A logged set with
-    // reps>0 and NO target (e.g. a test workout) -> a SMALL burst. Below target -> no burst.
+    // R55: celebrate THIS set. PR -> fired in showPR (pr wins over good). Met/beat target -> good. reps>0 + no target -> small.
     try {
-      if (pr) { /* the bigger burst fires inside showPR */ }
+      var _cOcc = 'wkset_' + ((ui.ctx && ui.ctx.routineId) || 'free') + '_' + (state.startedAt || 0) + '_' + c.ex + '_' + slot;
+      ui._prOcc = _cOcc;   // showPR reuses this occId so a PR set celebrates exactly once
+      var _orig = document.querySelector('.wk-done'), _cardEl = document.querySelector('.wk-lv-ex');
+      if (pr) { /* the PR celebration fires in showPR */ }
       else if (tg && tg.aim != null && done && done.r != null && done.r >= tg.aim && (bw || tg.w == null || (done.w != null && done.w >= tg.w))) {
-        wkConfetti(false, false);   // met/beat target
+        var _over = done.r - tg.aim;
+        if (window.vtCelebrate) vtCelebrate('good', { occId: _cOcc, originEl: _orig, cardEl: _cardEl, text: { main: 'היעד הושג', sub: _over > 0 ? ('+' + _over + ' חזרות מעל היעד') : '' } });
       } else if (done && done.r != null && done.r > 0 && (!tg || tg.aim == null)) {
-        wkConfetti(false, true);    // reps>0, no target -> small burst
+        if (window.vtCelebrate) vtCelebrate('small', { occId: _cOcc, originEl: _orig, cardEl: _cardEl, text: { main: 'סט נרשם' } });
       }
     } catch (_) { }
   }
-  // R54: a confetti burst in the app palette — a canvas overlay, pointer-events none, self-removing, no library, no sound,
-  // one self-stopping rAF, nothing while hidden; prefers-reduced-motion -> a brief gold glow. Never blocks logging/rest/touch.
-  // modes: pr=big (90/1600 + ring), small=true -> small (25/700, no-target set), else normal (40/900, met/beat target).
-  function wkConfetti(pr, small) {
-    try {
-      if (document.visibilityState === 'hidden') return;
-      try { if (navigator.vibrate) navigator.vibrate(pr ? 18 : 8); } catch (_) { }
-      var reduce = false; try { reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { }
-      // The overlay lives at the TOP level (document.body), not inside #wkLive — #wkLive has a transform (its own stacking
-      // context), so a child canvas could never rise above the live content. At body level z-index 9400 beats .wk-live (500).
-      var W0 = window.innerWidth || 390, H0 = window.innerHeight || 700;
-      var cx = W0 / 2, cy = H0 * 0.42;
-      if (reduce) {   // reduced-motion: a brief gold glow instead of particles
-        var g = document.createElement('div'); g.className = 'wk-confetti-glow'; g.setAttribute('aria-hidden', 'true'); document.body.appendChild(g);
-        setTimeout(function () { try { g.remove(); } catch (_) { } }, 700); return;
-      }
-      var dpr = Math.min(2, (window.devicePixelRatio || 1));
-      var cv = document.createElement('canvas'); cv.className = 'wk-confetti'; cv.setAttribute('aria-hidden', 'true');
-      cv.width = Math.round(W0 * dpr); cv.height = Math.round(H0 * dpr); cv.style.width = W0 + 'px'; cv.style.height = H0 + 'px';   // DPR-crisp, CSS-sized to the viewport
-      document.body.appendChild(cv);
-      var ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);   // draw in CSS px
-      var PAL = ['#f4c84b', '#f7ead0', '#5fbf78', '#e8805f'];   // gold, warm white, green, a touch of coral
-      var N = pr ? 90 : small ? 25 : 40, DUR = pr ? 1600 : small ? 700 : 900, g2 = 0.00022 * H0;
-      var P = []; for (var i = 0; i < N; i++) { var a = Math.random() * Math.PI * 2, sp = (pr ? 0.5 : small ? 0.3 : 0.38) * H0 / 1000 * (0.5 + Math.random());
-        P.push({ x: cx, y: cy, vx: Math.cos(a) * sp * (0.6 + Math.random()), vy: Math.sin(a) * sp - 0.25 * H0 / 1000, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.4,
-          c: PAL[(Math.random() * PAL.length) | 0], sh: (Math.random() * 3) | 0, s: 5 + Math.random() * 6, life: 0.6 + Math.random() * 0.4 }); }
-      var ring = pr ? { r: 8, t: 0 } : null, t0 = performance.now(), raf = 0;
-      function frame(now) {
-        var t = now - t0; if (t > DUR || document.visibilityState === 'hidden') { try { cv.remove(); } catch (_) { } return; }
-        var dt = 16; ctx.clearRect(0, 0, W0, H0);
-        if (ring && t < 500) { ring.r += 0.9 * (H0 / 100); ctx.save(); ctx.globalAlpha = Math.max(0, 0.5 - t / 1000); ctx.strokeStyle = '#f4c84b'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(cx, cy, ring.r, 0, 6.2832); ctx.stroke(); ctx.restore(); }
-        for (var k = 0; k < P.length; k++) { var p = P[k]; p.vy += g2 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr;
-          var fade = Math.max(0, 1 - (t / DUR) / p.life);
-          ctx.save(); ctx.globalAlpha = fade; ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.fillStyle = p.c;
-          if (p.sh === 0) { ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); } else if (p.sh === 1) { ctx.beginPath(); ctx.arc(0, 0, p.s / 2, 0, 6.2832); ctx.fill(); } else { ctx.fillRect(-1, -p.s, 2, p.s * 2); }   // rect / circle / thin streamer
-          ctx.restore(); }
-        raf = requestAnimationFrame(frame);
-      }
-      raf = requestAnimationFrame(frame);
-      // a soft gold flash of the active set row (inside the live screen)
-      try { var live = document.getElementById('wkLive'); var row = live && live.querySelector('.wk-lv-set.fresh, .wk-set.fresh, .wk-lv-ex'); if (row) { row.classList.add('wk-set-flash'); setTimeout(function () { try { row.classList.remove('wk-set-flash'); } catch (_) { } }, 600); } } catch (_) { }
-    } catch (_) { }
-  }
-  try { if (typeof window !== 'undefined') window.wkConfetti = wkConfetti; } catch (_) { }
   // ── the PR MOMENT: a warm gold full-bleed moment; the character, the record, the delta; closes on tap or after 3 s ──
   var prM = null, prTimer = 0;
   function prEl() {
@@ -727,7 +686,12 @@
     try { var _pset = (info.set || '').replace(/[⁦-⁩]/g, ''); if (window.Notify && (!window.nfMomentEnabled || nfMomentEnabled('pr'))) Notify.fire('pr', { type: 'workout', surfaced: true, trigger: 'green', level: 3, entity: { id: (ui.ctx && ui.ctx.routineId) || label, label: label }, stage: 'pr', title: 'המאמן · שיא חדש', body: label + ' · ' + _pset + (info.kind === 'e1rm' && info.deltaKg > 0 ? ', +' + numIso(info.deltaKg) + ' מהפעם הקודמת.' : '.') }); else inboxPR(label, _pset); } catch (_) { }
     try { if (!prM && window.WkMascot) prM = window.WkMascot.mount($('wkPrM'), { mode: 'fire' }); if (prM) prM.set('pr'); } catch (_) { }
     clearTimeout(prTimer); prTimer = setTimeout(hidePR, 3000);            // closes on tap OR after 3 s (both themes)
-    try { wkConfetti(true); } catch (_) { }                                // R54: the bigger PR burst (90/1600 ms + an expanding gold ring)
+    // R55: the PR celebration ("pr"). Texts from REAL values; no previous best -> just the weight; unknown value -> title only.
+    try {
+      var _kg = (info.kind === 'e1rm' && info.prev != null && info.deltaKg != null) ? Math.round((info.prev + info.deltaKg) * 10) / 10 : null;
+      var _psub = (_kg != null) ? ((info.prev > 0 && info.deltaKg > 0) ? (_kg + ' ק"ג · +' + numIso(info.deltaKg) + ' ק"ג מהשיא הקודם') : (_kg + ' ק"ג')) : '';
+      if (window.vtCelebrate) vtCelebrate('pr', { occId: (ui && ui._prOcc) || ('wkpr_' + (state && state.startedAt) + '_' + label), originEl: document.querySelector('.wk-done'), cardEl: $('wkPr') || document.querySelector('.wk-lv-ex'), text: { main: 'שיא אישי חדש', sub: _psub } });
+    } catch (_) { }
   }
   function hidePR() { var e = $('wkPr'); if (e) e.classList.remove('on'); clearTimeout(prTimer); }
   // best effort: a hidden iOS switch toggled by its label gives a light tick on supporting phones; behind a pref, no promise in the UI
@@ -886,6 +850,13 @@
     // lastDay only on a program already stored in the days shape (an M1a-shaped store is never rewritten by a workout)
     var raw = load(KEY_P, null), rp = raw && (Array.isArray(raw) ? raw : raw.programs) || [], stored = rp.filter(function (x) { return x && x.id === s.programId; })[0];
     if (stored && Array.isArray(stored.days) && s.dayId) patchStore(function (st) { st.programs.forEach(function (x) { if (x.id === s.programId) x.lastDay = s.dayId; }); });
+    // R55 (c): celebrate the workout END (explicit user save). "pr" if the saved session set a PR, else "good". Once per session.
+    try {
+      if (!s.test && window.vtCelebrate) {
+        var _hadPR = false; try { _hadPR = W.prsFor(rec, sessions().filter(function (x) { return x.id !== rec.id; })).length > 0; } catch (_) { }
+        vtCelebrate(_hadPR ? 'pr' : 'good', { occId: 'wkend_' + (rec.id || (s.date + '_' + s.type)), originEl: document.querySelector('.wk-done,.wk-lv-save'), cardEl: document.querySelector('.wk-lv-ex'), text: _hadPR ? { main: 'שיא אישי חדש' } : { main: 'היעד הושג' } });
+      }
+    } catch (_) { }
     drop(KEY_D); draft = null; state = null;
     hide(); if (window.Workout && $('wkSheet') && $('wkSheet').classList.contains('on')) window.Workout.close();
     refreshAll(); offerComplete(rec);
