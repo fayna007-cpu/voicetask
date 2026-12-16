@@ -3158,3 +3158,5 @@ html,body,button,input,textarea,select,.vt-orb,[class]{font-synthesis:none}
 .nje-just-saved{animation:nje-just-saved 1.5s ease-out}
 @keyframes nje-just-saved{0%{box-shadow:0 0 0 3px oklch(0.78 0.16 72 / .7);background:oklch(0.78 0.16 72 / .14)}100%{box-shadow:0 0 0 0 transparent;background:transparent}}
 .toast-undo{margin-inline-start:12px;padding:4px 14px;border-radius:14px;border:1px solid oklch(0.78 0.16 72 / .6);background:transparent;color:var(--accent);font-size:13px;font-weight:800;font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+/* R55 (Batch 6): vtCelebrate reduced-motion fallback — a 600 ms gold border glow. Appended (visual-freeze). */
+@keyframes vt-celebrate-glow{0%{opacity:0}25%{opacity:1}100%{opacity:0}}

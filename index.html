@@ -23,6 +23,7 @@
 <script src="wk-insights.js"></script>
 <script src="wk-inbox.js"></script>
 <script src="workout-live.js"></script>
+<script src="celebrate.js"></script>
 <script src="notify.js"></script>
 <link rel="preload" href="heebo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="heebo-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -3986,7 +3987,8 @@ function nfOpenConfirmCard(type,id,stage){
     var nm='';
     if(type==='task'){ var t=(tasks||[]).find(function(x){return String(x.id)===String(id);}); if(!t||t.completed||t.notDone||t.meetingStatus==='cancelled')return false; nm=t.text||''; }
     try{ if(typeof nfJourneyRecordOpened==='function')nfJourneyRecordOpened(type,id,stage||(type==='task'&&t&&t.meeting?'primary':'t0')); }catch(_){}   // R41: openedAt (display-only; not in the R44 protected set)
-    var A=window.nfJourneyAnswer, mk=function(l,a,pri){return {label:l,primary:!!pri,deep:false,action:function(){A(type,id,a,{stage:stage||'t0',surface:'card'});}};};
+    // R55 (d): completing from the answer sheet (בוצע/הגעתי) is an explicit user action -> celebrate (small, or good for a meeting's full journey).
+    var A=window.nfJourneyAnswer, mk=function(l,a,pri){return {label:l,primary:!!pri,deep:false,action:function(){A(type,id,a,{stage:stage||'t0',surface:'card'}); try{ if((a==='arrived'||a==='done')&&window.vtCelebrate){ var _cc=document.querySelector('[data-tid="'+id+'"]'); vtCelebrate((typeof nfIsMeetingTask==='function'&&nfIsMeetingTask(id))?'good':'small',{occId:'task_'+id,cardEl:_cc,text:{main:'הושלם'}}); } }catch(_){} }};};
     var actions, title, body;
     if(type==='task'&&t&&t.meeting){   // R18 MEETING confirm cards (§3 labels per stage)
       var mp={type:'task',id:id,stage:stage||'primary',meeting:true}, jt=(typeof nfJourneyText==='function')?nfJourneyText(mp):null;
@@ -5070,9 +5072,11 @@ async function syncAllPending(){
   scheduleSmartPushNotifs();
 }
 function save(){localStorage.setItem('vt2',JSON.stringify(tasks));updateBadge();try{shadowTasks();}catch(e){console.error('[notif_state] shadowTasks in save() threw',e);notifV2BumpWriteFailure();}}
-function toggleDone(id){const t=tasks.find(x=>x.id===id);if(t){const wasComp=t.completed;t.completed=!t.completed;vibrate(8);save();
+function toggleDone(id,userAction){const t=tasks.find(x=>x.id===id);if(t){const wasComp=t.completed;t.completed=!t.completed;vibrate(8);save();
   if(t.completed){try{if(window.Notify&&Notify.enabled())scheduleSmartPushNotifs();}catch(_){}try{nfResolveOccurrence('task',t.id);}catch(_){}}   // addendum 9: task done -> reschedule + cleanupPushServer cancels its pending push now; v70: resolve stale center/ledger rows
   if(!wasComp&&t.completed&&t.wasRescheduled&&typeof bumpMissedStat==='function'){try{bumpMissedStat('totalCompletedAfterReschedule','task');delete t.wasRescheduled;save();}catch(_){}}
+  // R55 (d): celebrate ONLY an explicit user ✓ on the card (userAction) completing the task — never nfComplete's reconcile/editor/SW path.
+  if(userAction&&!wasComp&&t.completed){try{ if(window.vtCelebrate){ var _c=document.querySelector('[data-tid="'+id+'"]'); vtCelebrate(t.meeting?'good':'small',{occId:'task_'+id,originEl:(_c&&_c.querySelector('.done-btn'))||_c,cardEl:_c,text:{main:'הושלם'}}); } }catch(_){}}
   render();}}
 function toggleTaskImportant(id){
   const t=tasks.find(x=>x.id===id);if(!t)return;
@@ -5482,7 +5486,7 @@ function renderTaskCard(task){
   ${(typeof nfTaskTrackerHtml==='function')?nfTaskTrackerHtml(task):''}
   ${(task.url||task.image)?`<div class="card-attachments">${task.url?`<a class="card-link-chip" href="${esc(task.url)}" target="_blank" rel="noopener">🔗 ${esc(task.url.replace(/^https?:\/\//,'').split('/')[0])}</a>`:''}${task.image?`<button class="card-img-chip" onclick="openTaskImgFull(${task.id})">📷 תמונה</button>`:''}</div>`:''}
   <div class="actions">
-    <button class="act done-btn" onclick="toggleDone(${task.id})">${task.completed?ICO.undo:ICO.check}</button>
+    <button class="act done-btn" onclick="toggleDone(${task.id},true)">${task.completed?ICO.undo:ICO.check}</button>
     <button class="act edit-btn" onclick="editTask(${task.id})">${ICO.edit}</button>
     ${extraBtn}
     <button class="act focus-task-btn" onclick="startFocusById(${task.id})" title="פוקוס טיימר">⏱</button>
