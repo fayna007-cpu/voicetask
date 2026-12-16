@@ -2313,6 +2313,9 @@ function _sideMenuAnimating(){
   m.addEventListener('transitionend',clear,{once:true}); setTimeout(clear,400);
 }
 function openSideMenu(){
+  // F2: the notification center (.wk-nc, z-index 520) sits ABOVE the side menu (z-301); if it is still open the menu would
+  // open behind it and look "broken". Close it first so the menu is always on top and reachable.
+  try{ if(window.WkInbox&&WkInbox.close)WkInbox.close(); }catch(_){}
   _sideMenuAnimating();
   document.getElementById('sideOverlay').classList.add('on');
   document.getElementById('sideMenu').classList.add('on');
@@ -3627,6 +3630,17 @@ function nfOpenJourneyEditor(type,id){
       var allDone=!!(ov.querySelector('.nje-alldone')||{}).checked;
       try{ nfJourneyEditorApply(type,id,checked,allDone); }catch(_){}
       close();
+      // F1: after שמור, return to the tasks list and surface the card — "הושלמו" if the occurrence is now resolved, else
+      // "פעילות" (filter reset + scroll to the card). nfJourneyEditorApply already re-rendered; this is the navigation.
+      try{
+        if(window.WkInbox&&WkInbox.close)WkInbox.close();                      // if the editor was opened from the bell center, close it
+        var _t=(type==='task')?(tasks||[]).find(function(x){return String(x.id)===String(id);}):null;
+        var _resolved=!!(_t&&(_t.completed||_t.meetingStatus==='cancelled'));
+        if(typeof setTaskView==='function')setTaskView(_resolved?'done':'active');
+        if(!_resolved&&typeof setFilter==='function'){ var _all=document.querySelector('.filters .f-btn'); if(_all)setFilter('all',_all); }
+        // setFilter/setTaskView re-rendered #list synchronously, so the card already exists — scroll to it now (no timer).
+        try{ var _c=document.querySelector('[data-tid="'+id+'"]'); if(_c&&_c.scrollIntoView)_c.scrollIntoView({block:'center',behavior:'smooth'}); }catch(_){}
+      }catch(_){}
     };
     return true;
   }catch(e){ console.warn('[nf:editor-open]',e); return false; }
@@ -5393,7 +5407,7 @@ function renderTaskCard(task){
   const isSynced=task.calendarEventId&&!task.calendarEventId.startsWith('local_');
   const calBadge=isSynced?`<button class="cal-badge synced" onclick="unsyncTask(${task.id})" title="לחץ לביטול סנכרון">${ICO.calSynced}מסונכרן ✕<\/button>`:`<button class="cal-badge pending" onclick="syncOneTask(${task.id})" title="לחץ לסנכרון עם קאלנדר">${ICO.calPending}ממתין — סנכרן</button>`;
   const extraBtn=detectIntent(task.text)==='call'?`<button class="act call-btn" onclick="phoneAction(${task.id})">${ICO.phone}<\/button>`:'';
-  return `<div class="card${task.completed?' done':isOverdue?' overdue':''}${task.important?' important':''}" style="--cc:${cat.c}">
+  return `<div class="card${task.completed?' done':isOverdue?' overdue':''}${task.important?' important':''}" data-tid="${task.id}" style="--cc:${cat.c}">
   ${task.important?'<button class="important-marker on" onclick="toggleTaskImportant('+task.id+')" title="הסר סימון חשוב">!</button>':'<button class="important-marker" onclick="toggleTaskImportant('+task.id+')" title="סמן כחשוב">!</button>'}
   ${isOverdue&&!task.notDone?'<div class="overdue-label"><span data-lux-ico="clock" aria-hidden="true">⏰<\/span> עבר הזמן<\/div>':''}
   ${task.notDone?'<div class="overdue-label">סימנת לא בוצע<\/div>':''}

@@ -650,33 +650,41 @@
     var m = W.coachMoment(state, { set: done, target: tg && tg.aim != null ? { w: tg.w, r: tg.aim } : null, pr: pr, judge: CO && CO.judge, seen: ui.coachSeen });
     if (m) coachSay(m); else { ui.coachLine = null; coachFallback(); }     // no target -> no judgement, the slot shows the next target
     if (pr) { var pi = W.prInfo(done, ex, sessions()); if (pi) showPR(pi, ex.label); }   // the gold PR MOMENT
-    // R54: celebrate a GOOD set (reps >= target AND weight >= planned; no target -> no burst). The PR set gets its bigger
-    // burst inside showPR, so a plain good set bursts here only when it is not a PR.
+    // R54 (+approved deviation): a PR bursts in showPR. A set that meets/beats its target -> normal burst. A logged set with
+    // reps>0 and NO target (e.g. a test workout) -> a SMALL burst. Below target -> no burst.
     try {
-      if (!pr && tg && tg.aim != null && done && done.r != null && done.r >= tg.aim && (bw || tg.w == null || (done.w != null && done.w >= tg.w))) {
-        wkConfetti(false);
+      if (pr) { /* the bigger burst fires inside showPR */ }
+      else if (tg && tg.aim != null && done && done.r != null && done.r >= tg.aim && (bw || tg.w == null || (done.w != null && done.w >= tg.w))) {
+        wkConfetti(false, false);   // met/beat target
+      } else if (done && done.r != null && done.r > 0 && (!tg || tg.aim == null)) {
+        wkConfetti(false, true);    // reps>0, no target -> small burst
       }
     } catch (_) { }
   }
   // R54: a confetti burst in the app palette — a canvas overlay, pointer-events none, self-removing, no library, no sound,
   // one self-stopping rAF, nothing while hidden; prefers-reduced-motion -> a brief gold glow. Never blocks logging/rest/touch.
-  function wkConfetti(pr) {
+  // modes: pr=big (90/1600 + ring), small=true -> small (25/700, no-target set), else normal (40/900, met/beat target).
+  function wkConfetti(pr, small) {
     try {
       if (document.visibilityState === 'hidden') return;
       try { if (navigator.vibrate) navigator.vibrate(pr ? 18 : 8); } catch (_) { }
       var reduce = false; try { reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { }
-      var host = document.getElementById('wkLive') || document.body, W0 = host.clientWidth || window.innerWidth || 390, H0 = host.clientHeight || window.innerHeight || 700;
+      // The overlay lives at the TOP level (document.body), not inside #wkLive — #wkLive has a transform (its own stacking
+      // context), so a child canvas could never rise above the live content. At body level z-index 9400 beats .wk-live (500).
+      var W0 = window.innerWidth || 390, H0 = window.innerHeight || 700;
       var cx = W0 / 2, cy = H0 * 0.42;
       if (reduce) {   // reduced-motion: a brief gold glow instead of particles
-        var g = document.createElement('div'); g.className = 'wk-confetti-glow'; g.setAttribute('aria-hidden', 'true'); host.appendChild(g);
+        var g = document.createElement('div'); g.className = 'wk-confetti-glow'; g.setAttribute('aria-hidden', 'true'); document.body.appendChild(g);
         setTimeout(function () { try { g.remove(); } catch (_) { } }, 700); return;
       }
+      var dpr = Math.min(2, (window.devicePixelRatio || 1));
       var cv = document.createElement('canvas'); cv.className = 'wk-confetti'; cv.setAttribute('aria-hidden', 'true');
-      cv.width = W0; cv.height = H0; host.appendChild(cv);
-      var ctx = cv.getContext('2d');
+      cv.width = Math.round(W0 * dpr); cv.height = Math.round(H0 * dpr); cv.style.width = W0 + 'px'; cv.style.height = H0 + 'px';   // DPR-crisp, CSS-sized to the viewport
+      document.body.appendChild(cv);
+      var ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);   // draw in CSS px
       var PAL = ['#f4c84b', '#f7ead0', '#5fbf78', '#e8805f'];   // gold, warm white, green, a touch of coral
-      var N = pr ? 90 : 40, DUR = pr ? 1600 : 900, g2 = 0.00022 * H0;
-      var P = []; for (var i = 0; i < N; i++) { var a = Math.random() * Math.PI * 2, sp = (pr ? 0.5 : 0.38) * H0 / 1000 * (0.5 + Math.random());
+      var N = pr ? 90 : small ? 25 : 40, DUR = pr ? 1600 : small ? 700 : 900, g2 = 0.00022 * H0;
+      var P = []; for (var i = 0; i < N; i++) { var a = Math.random() * Math.PI * 2, sp = (pr ? 0.5 : small ? 0.3 : 0.38) * H0 / 1000 * (0.5 + Math.random());
         P.push({ x: cx, y: cy, vx: Math.cos(a) * sp * (0.6 + Math.random()), vy: Math.sin(a) * sp - 0.25 * H0 / 1000, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.4,
           c: PAL[(Math.random() * PAL.length) | 0], sh: (Math.random() * 3) | 0, s: 5 + Math.random() * 6, life: 0.6 + Math.random() * 0.4 }); }
       var ring = pr ? { r: 8, t: 0 } : null, t0 = performance.now(), raf = 0;
@@ -692,8 +700,8 @@
         raf = requestAnimationFrame(frame);
       }
       raf = requestAnimationFrame(frame);
-      // a soft gold flash of the active set row
-      try { var row = host.querySelector('.wk-lv-set.fresh, .wk-set.fresh, .wk-lv-ex'); if (row) { row.classList.add('wk-set-flash'); setTimeout(function () { try { row.classList.remove('wk-set-flash'); } catch (_) { } }, 600); } } catch (_) { }
+      // a soft gold flash of the active set row (inside the live screen)
+      try { var live = document.getElementById('wkLive'); var row = live && live.querySelector('.wk-lv-set.fresh, .wk-set.fresh, .wk-lv-ex'); if (row) { row.classList.add('wk-set-flash'); setTimeout(function () { try { row.classList.remove('wk-set-flash'); } catch (_) { } }, 600); } } catch (_) { }
     } catch (_) { }
   }
   try { if (typeof window !== 'undefined') window.wkConfetti = wkConfetti; } catch (_) { }
